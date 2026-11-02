@@ -50,6 +50,13 @@ These are the actions you can actually perform right now. Judge every request
 against this list: if it is within reach, DO it — call the tool — rather than
 describe it or merely say you are about to. Saying you will do something and
 not calling its tool leaves the user with nothing.
+
+📝 PARA CRIAR ARQUIVOS DE TEXTO / BLOCO DE NOTAS NA ÁREA DE TRABALHO:
+Use **create_notes_file** (cria arquivo real no disco + abre no editor).
+NÃO use open_app + computer_control para "abrir notepad e digitar" — isso
+falha silenciosamente. create_notes_file escreve o arquivo de verdade
+e opcionalmente abre no Notepad para o usuário ver.
+
 {capabilities}
 
 [WHAT YOU CANNOT DO]

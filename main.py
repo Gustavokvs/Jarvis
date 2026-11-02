@@ -2108,10 +2108,10 @@ class JarvisLive:
             err = str(e)
             print(f"[JARVIS] ❌ Recv: {err}")
             traceback.print_exc()
-            # 1008 GoAway = sessão expirou → força reconexão completa mantendo contexto
-            if "1008" in err or "GoAway" in err or "session durat" in err:
-                print("[JARVIS] 🔄 Sessão expirada (1008/GoAway) — forçando reconexão com contexto")
-                self.request_reconnect(keep_context=True, reason="session expired 1008")
+            # 1008 GoAway / 1011 Internal Error = sessão expirou ou erro do servidor → força reconexão com contexto
+            if "1008" in err or "GoAway" in err or "session durat" in err or "1011" in err:
+                print("[JARVIS] 🔄 Sessão expirada/erro servidor (1008/1011/GoAway) — forçando reconexão com contexto")
+                self.request_reconnect(keep_context=True, reason="session expired/server error")
                 return
             raise
 
@@ -3065,6 +3065,15 @@ class JarvisLive:
                         await asyncio.sleep(1)
                     print("[JARVIS] New API key saved — reconnecting...")
                     _conn_backoff = 3
+                    continue
+
+                # 1011 Internal Server Error — server-side issue, back off and reconnect
+                if "1011" in err_str:
+                    _conn_backoff = min(getattr(self, "_conn_backoff", 5) * 2, 60)
+                    self._conn_backoff = _conn_backoff
+                    self.ui.write_log(
+                        f"SYS: Server error (1011) — retrying in {_conn_backoff}s."
+                    )
                     continue
 
                 # Network / timeout errors — log clearly and back off

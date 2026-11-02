@@ -128,9 +128,9 @@ def controlar_discord_desktop(
 
         if auto_enviar:
             pyautogui.press("enter")
-            return outcome.done("discord_desktop", info=f"Discord aberto e mensagem ENVIADA para {destino}.")
+            return outcome.done("discord_desktop", message=f"Discord aberto e mensagem ENVIADA para {destino}.")
         else:
-            return outcome.done("discord_desktop", info=f"Discord aberto e mensagem REDIGIDA para {destino}. Aguardando revisão física do usuário.")
+            return outcome.done("discord_desktop", message=f"Discord aberto e mensagem REDIGIDA para {destino}. Aguardando revisão física do usuário.")
 
     except Exception as e:
         return outcome.failed(

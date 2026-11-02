@@ -1,6 +1,7 @@
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 def get_base_dir() -> Path:
     if getattr(sys, "frozen", False):
@@ -11,6 +12,38 @@ BASE_DIR    = get_base_dir()
 CONFIG_DIR  = BASE_DIR / "config"
 CONFIG_FILE = CONFIG_DIR / "api_keys.json"
 
+# ── In-memory cache for config ────────────────────────────────────────────────
+# Avoids repeated file I/O + JSON parsing on every getter call.
+_config_cache: dict[str, Any] | None = None
+_cache_valid: bool = False
+
+def _invalidate_cache() -> None:
+    """Mark the cache as stale. Called after any write operation."""
+    global _cache_valid
+    _cache_valid = False
+
+def _get_cached_config() -> dict[str, Any]:
+    """Return cached config, loading from disk if needed."""
+    global _config_cache, _cache_valid
+    if _cache_valid and _config_cache is not None:
+        return _config_cache
+
+    if not CONFIG_FILE.exists():
+        _config_cache = {}
+        _cache_valid = True
+        return _config_cache
+
+    try:
+        _config_cache = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        if not isinstance(_config_cache, dict):
+            _config_cache = {}
+    except Exception as e:
+        print(f"❌ Failed to load api_keys.json: {e}")
+        _config_cache = {}
+
+    _cache_valid = True
+    return _config_cache
+
 def ensure_config_dir() -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -20,12 +53,7 @@ def config_exists() -> bool:
 def save_api_keys(gemini_api_key: str) -> None:
     ensure_config_dir()
 
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data: dict = _get_cached_config().copy()
 
     data["gemini_api_key"] = gemini_api_key.strip()
 
@@ -33,18 +61,14 @@ def save_api_keys(gemini_api_key: str) -> None:
         json.dumps(data, indent=2),
         encoding="utf-8"
     )
+    _invalidate_cache()
 
 def load_api_keys() -> dict:
-    if not CONFIG_FILE.exists():
-        return {}
-    try:
-        return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-    except Exception as e:
-        print(f"❌ Failed to load api_keys.json: {e}")
-        return {}
+    """Return a COPY of the cached config so callers cannot mutate the cache."""
+    return _get_cached_config().copy()
 
 def get_gemini_key() -> str | None:
-    return load_api_keys().get("gemini_api_key")
+    return _get_cached_config().get("gemini_api_key")
 
 def is_configured() -> bool:
     key = get_gemini_key()
@@ -53,26 +77,22 @@ def is_configured() -> bool:
 
 def get_assistant_name() -> str:
     """Return the configured assistant name, or 'JARVIS' if not set."""
-    return load_api_keys().get("assistant_name", "JARVIS") or "JARVIS"
+    return _get_cached_config().get("assistant_name", "JARVIS") or "JARVIS"
 
 
 def get_user_name() -> str:
     """Return the configured user name for addressing."""
-    return load_api_keys().get("user_name", "")
+    return _get_cached_config().get("user_name", "")
 
 
 def save_assistant_config(assistant_name: str, user_name: str) -> None:
     """Persist assistant name and user name to config."""
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data: dict = _get_cached_config().copy()
     data["assistant_name"] = assistant_name.strip() or "JARVIS"
     data["user_name"] = user_name.strip()
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _invalidate_cache()
 
 
 # ── Assistant voice ──────────────────────────────────────────────────────────
@@ -85,7 +105,7 @@ DEFAULT_VOICE    = "Charon"
 def get_voice() -> str:
     """Return the configured Live voice, falling back to the default if unset
     or if the stored value is not a voice we recognise."""
-    v = load_api_keys().get("voice_name", DEFAULT_VOICE) or DEFAULT_VOICE
+    v = _get_cached_config().get("voice_name", DEFAULT_VOICE) or DEFAULT_VOICE
     return v if v in AVAILABLE_VOICES else DEFAULT_VOICE
 
 
@@ -93,37 +113,29 @@ def save_voice(voice_name: str) -> None:
     """Persist the chosen Live voice. Unknown names collapse to the default so a
     bad value can never reach the API and break the session."""
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data: dict = _get_cached_config().copy()
     v = (voice_name or "").strip()
     data["voice_name"] = v if v in AVAILABLE_VOICES else DEFAULT_VOICE
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _invalidate_cache()
 
 
 def get_wake_word_enabled() -> bool:
     """Whether local wake-word gating is on (assistant sleeps until 'Hey Jarvis')."""
-    return load_api_keys().get("wake_word_enabled", False)
+    return bool(_get_cached_config().get("wake_word_enabled", False))
 
 
 def save_wake_word_enabled(enabled: bool) -> None:
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data: dict = _get_cached_config().copy()
     data["wake_word_enabled"] = bool(enabled)
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _invalidate_cache()
 
 
 def get_push_to_talk_enabled() -> bool:
     """Hold-a-key-to-speak. When on, the mic is closed unless the chord is held."""
-    return load_api_keys().get("push_to_talk_enabled", False)
+    return bool(_get_cached_config().get("push_to_talk_enabled", False))
 
 
 def save_push_to_talk_enabled(enabled: bool) -> None:
@@ -141,7 +153,7 @@ def get_hud_style() -> str:
     with; anyone who preferred the older look can switch back in ⚙ and the
     choice survives a restart.
     """
-    v = str(load_api_keys().get("hud_style", "face")).strip().lower()
+    v = str(_get_cached_config().get("hud_style", "face")).strip().lower()
     return v if v in HUD_STYLES else "face"
 
 
@@ -162,7 +174,7 @@ def get_thinking_enabled() -> bool:
     and the reasoning that actually needs deliberation in this app is delegated
     to the planning tools, which run on a separate non-Live model.
     """
-    return bool(load_api_keys().get("thinking_enabled", False))
+    return bool(_get_cached_config().get("thinking_enabled", False))
 
 
 def save_thinking_enabled(enabled: bool) -> None:
@@ -184,7 +196,7 @@ def get_turn_tuning() -> dict:
     speaking pace suit it. `silence_ms` is the one that is felt: the pause the
     server sits through before accepting your turn is over.
     """
-    cfg = load_api_keys().get("turn_tuning")
+    cfg = _get_cached_config().get("turn_tuning")
     cfg = cfg if isinstance(cfg, dict) else {}
 
     def _int(key, default, lo, hi):
@@ -205,17 +217,13 @@ def get_turn_tuning() -> dict:
 
 def save_turn_tuning(values: dict) -> None:
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data: dict = _get_cached_config().copy()
     cur = data.get("turn_tuning")
     cur = dict(cur) if isinstance(cur, dict) else {}
     cur.update(values or {})
     data["turn_tuning"] = cur
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _invalidate_cache()
 
 
 def get_proactive_audio_enabled() -> bool:
@@ -228,7 +236,7 @@ def get_proactive_audio_enabled() -> bool:
     sentence as not addressed to it, and only changing its mind once the next
     one arrives.
     """
-    return bool(load_api_keys().get("proactive_audio", True))
+    return bool(_get_cached_config().get("proactive_audio", True))
 
 
 def save_proactive_audio_enabled(enabled: bool) -> None:
@@ -243,7 +251,7 @@ def get_media_resolution() -> str:
     sent. 'medium' keeps on-screen text readable at a fraction of the tokens a
     full-resolution frame costs; 'low' is cheaper still but starts losing small
     text, which is most of what screen captures are for."""
-    v = str(load_api_keys().get("media_resolution", "medium")).strip().lower()
+    v = str(_get_cached_config().get("media_resolution", "medium")).strip().lower()
     return v if v in MEDIA_RESOLUTIONS else "medium"
 
 
@@ -255,30 +263,22 @@ def save_media_resolution(value: str) -> None:
 def _save_flag(key: str, value) -> None:
     """Read-modify-write one key without disturbing the rest of the config."""
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data: dict = _get_cached_config().copy()
     data[key] = bool(value) if isinstance(value, bool) else value
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _invalidate_cache()
 
 
 def get_brief_enabled() -> bool:
-    return load_api_keys().get("morning_brief_enabled", True)
+    return bool(_get_cached_config().get("morning_brief_enabled", True))
 
 
 def save_brief_enabled(enabled: bool) -> None:
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data: dict = _get_cached_config().copy()
     data["morning_brief_enabled"] = enabled
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _invalidate_cache()
 
 
 # ── Audio devices ────────────────────────────────────────────────────────────
@@ -295,19 +295,15 @@ def _patch_config(**fields) -> None:
     setting is one line, and there is one place where a corrupt config file is
     handled instead of nine."""
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data: dict = _get_cached_config().copy()
     data.update(fields)
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _invalidate_cache()
 
 
 def get_input_device() -> str:
     """Microphone device name, or '' for the system default."""
-    return (load_api_keys().get("input_device", "") or "").strip()
+    return (_get_cached_config().get("input_device", "") or "").strip()
 
 
 def save_input_device(name: str) -> None:
@@ -316,7 +312,7 @@ def save_input_device(name: str) -> None:
 
 def get_output_device() -> str:
     """Speaker device name, or '' for the system default."""
-    return (load_api_keys().get("output_device", "") or "").strip()
+    return (_get_cached_config().get("output_device", "") or "").strip()
 
 
 def save_output_device(name: str) -> None:
@@ -325,7 +321,7 @@ def save_output_device(name: str) -> None:
 
 def get_plugin_enabled(plugin_name: str) -> bool:
     """Plugins are enabled by default the moment they're discovered (opt-out model)."""
-    return load_api_keys().get("plugins_enabled", {}).get(plugin_name, True)
+    return bool(_get_cached_config().get("plugins_enabled", {}).get(plugin_name, True))
 
 
 # ── Per-plugin settings ("tokens" / connection details) ───────────────────────
@@ -336,7 +332,7 @@ def get_plugin_enabled(plugin_name: str) -> bool:
 # several printer plugins) can share ONE namespace.
 def get_plugin_config(namespace: str) -> dict:
     """All stored values for a namespace (empty dict if none set yet)."""
-    cfg = load_api_keys().get("plugin_config")
+    cfg = _get_cached_config().get("plugin_config")
     val = cfg.get(namespace) if isinstance(cfg, dict) else None
     return dict(val) if isinstance(val, dict) else {}
 
@@ -350,12 +346,7 @@ def save_plugin_config(namespace: str, values: dict) -> None:
     """Merge `values` into a namespace's stored config (read-modify-write, like
     every other helper here). Only the provided keys are touched."""
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data: dict = _get_cached_config().copy()
     pc = data.get("plugin_config")
     if not isinstance(pc, dict):
         pc = {}
@@ -366,22 +357,19 @@ def save_plugin_config(namespace: str, values: dict) -> None:
     pc[namespace] = cur
     data["plugin_config"] = pc
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _invalidate_cache()
 
 
 def save_plugin_enabled(plugin_name: str, enabled: bool) -> None:
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data: dict = _get_cached_config().copy()
     plugins_cfg = data.get("plugins_enabled")
     if not isinstance(plugins_cfg, dict):
         plugins_cfg = {}
     plugins_cfg[plugin_name] = enabled
     data["plugins_enabled"] = plugins_cfg
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _invalidate_cache()
 
 # ── Providers: local STT/LLM/TTS and non-Gemini APIs ─────────────────────────
 # Stored here rather than in a file of their own, for the same reason plugin
@@ -399,7 +387,7 @@ PROVIDER_MODE_PIPELINE = "pipeline"  # STT -> LLM -> TTS, assembled from provide
 
 def get_providers() -> dict:
     """The whole providers block, or an empty dict."""
-    val = load_api_keys().get("providers")
+    val = _get_cached_config().get("providers")
     return dict(val) if isinstance(val, dict) else {}
 
 
@@ -515,12 +503,7 @@ def save_providers(mode: str = None, pipeline: dict = None, creds: dict = None,
     that only edited one does not have to send the others.
     """
     ensure_config_dir()
-    data: dict = {}
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            data = {}
+    data: dict = _get_cached_config().copy()
 
     block = data.get("providers")
     block = dict(block) if isinstance(block, dict) else {}
@@ -550,3 +533,4 @@ def save_providers(mode: str = None, pipeline: dict = None, creds: dict = None,
 
     data["providers"] = block
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    _invalidate_cache()

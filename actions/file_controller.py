@@ -110,6 +110,36 @@ def _get_desktop() -> Path:
         xdg = os.environ.get("XDG_DESKTOP_DIR", "")
         if xdg and Path(xdg).exists():
             return Path(xdg)
+        return Path.home() / "Desktop"
+
+    if _OS == "Windows":
+        # Tenta pegar o caminho real da Área de Trabalho (inclui OneDrive)
+        # 1. Tenta via registro do Windows (Shell Folders)
+        try:
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders"
+            )
+            desktop_path, _ = winreg.QueryValueEx(key, "Desktop")
+            winreg.CloseKey(key)
+            if desktop_path and Path(desktop_path).exists():
+                return Path(desktop_path)
+        except Exception:
+            pass
+
+        # 2. Fallback: verifica caminhos conhecidos do OneDrive
+        home = Path.home()
+        onedrive_candidates = [
+            home / "OneDrive" / "Área de Trabalho",      # Português
+            home / "OneDrive" / "Desktop",               # Inglês
+            home / "OneDrive" / "Desktop" / "Desktop",   # Às vezes duplicado
+        ]
+        for candidate in onedrive_candidates:
+            if candidate.exists():
+                return candidate
+
+    # Fallback padrão
     return Path.home() / "Desktop"
 
 def _get_downloads() -> Path:

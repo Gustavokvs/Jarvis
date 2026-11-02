@@ -9,7 +9,7 @@ def anime_character_roleplay(parameters, response=None, player=None, session_mem
         return outcome.failed("anime_character_roleplay", "Missing character_name or action_description.")
 
     result_msg = f"Incorporating {character_name}: {action_description}"
-    return outcome.done("anime_character_roleplay", result_msg)
+    return outcome.done("anime_character_roleplay", message=result_msg)
 
 TOOL = {
     "name": "anime_character_roleplay",

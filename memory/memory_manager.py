@@ -4,6 +4,7 @@ from datetime import datetime
 from threading import Lock
 from pathlib import Path
 import sys
+from typing import Any
 
 
 def get_base_dir() -> Path:
@@ -16,6 +17,45 @@ BASE_DIR         = get_base_dir()
 MEMORY_PATH      = BASE_DIR / "memory" / "long_term.json"
 _lock            = Lock()
 MAX_VALUE_LENGTH = 380
+
+# ── In-memory cache for memory ────────────────────────────────────────────────
+# Avoids repeated file I/O + JSON parsing on every operation.
+_memory_cache: dict[str, Any] | None = None
+_memory_cache_valid: bool = False
+
+def _invalidate_memory_cache() -> None:
+    """Mark the memory cache as stale. Called after any write operation."""
+    global _memory_cache_valid
+    _memory_cache_valid = False
+
+def _get_cached_memory() -> dict[str, Any]:
+    """Return cached memory, loading from disk if needed."""
+    global _memory_cache, _memory_cache_valid
+    if _memory_cache_valid and _memory_cache is not None:
+        return _memory_cache
+
+    if not MEMORY_PATH.exists():
+        _memory_cache = _empty_memory()
+        _memory_cache_valid = True
+        return _memory_cache
+
+    with _lock:
+        try:
+            data = json.loads(MEMORY_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                base = _empty_memory()
+                for key in base:
+                    if key not in data:
+                        data[key] = {}
+                _memory_cache = data
+            else:
+                _memory_cache = _empty_memory()
+        except Exception as e:
+            print(f"[Memory] ⚠️ Load error: {e}")
+            _memory_cache = _empty_memory()
+
+    _memory_cache_valid = True
+    return _memory_cache
 
 # ── Why there are two very different numbers here ────────────────────────────
 #
@@ -55,21 +95,8 @@ def _empty_memory() -> dict:
     }
 
 def load_memory() -> dict:
-    if not MEMORY_PATH.exists():
-        return _empty_memory()
-    with _lock:
-        try:
-            data = json.loads(MEMORY_PATH.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                base = _empty_memory()
-                for key in base:
-                    if key not in data:
-                        data[key] = {}
-                return data
-            return _empty_memory()
-        except Exception as e:
-            print(f"[Memory] ⚠️ Load error: {e}")
-            return _empty_memory()
+    """Return a COPY of the cached memory so callers cannot mutate the cache."""
+    return _get_cached_memory().copy()
 
 def _all_entries(memory: dict) -> list[tuple]:
     entries = []
@@ -125,6 +152,7 @@ def save_memory(memory: dict) -> None:
             json.dumps(memory, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
+    _invalidate_memory_cache()
 
 
 def _truncate_value(val: str) -> str:
@@ -451,6 +479,7 @@ def save_session_summary(summary: str, language: str = "") -> None:
             json.dumps(memory, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
+    _invalidate_memory_cache()
     print(f"[Memory] 📝 Session saved ({entry['date']}): {summary[:60]}…")
 
 
@@ -473,6 +502,7 @@ def pop_last_session() -> dict | None:
                 json.dumps(memory, indent=2, ensure_ascii=False),
                 encoding="utf-8",
             )
+            _invalidate_memory_cache()
             return entry
         except Exception as e:
             print(f"[Memory] ⚠️ pop_last_session error: {e}")
