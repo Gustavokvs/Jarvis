@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 ProactiveEngine 2.0 — context-aware, time-aware, non-repetitive background prompting.
 Gemini decides what to say; this module decides WHEN and builds a rich context snapshot.

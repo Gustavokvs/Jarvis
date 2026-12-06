@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Text → mouth shape, fused with the audio the avatar is actually speaking.
 

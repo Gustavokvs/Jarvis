@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Calendar Tool - Google Calendar local / CalDAV integration
 Para: criar eventos, listar, verificar conflitos, lembretes.

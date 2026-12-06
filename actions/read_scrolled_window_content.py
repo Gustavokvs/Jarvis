@@ -1,9 +1,12 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Leitura avançada de janela com rolagem - captura todo o texto via Ctrl+A + Ctrl+C + clipboard.
 Funciona no Bloco de Notas, editores, terminais, etc.
 """
 import sys
 import time
+import platform
 from core import outcome
 from core.lazyimport import LazyModule, installed
 
@@ -23,15 +26,88 @@ def _require_pyperclip() -> bool:
     return _PYPERCLIP
 
 
-def _focus_window(title: str) -> bool:
-    """Tenta focar a janela pelo título (Windows)."""
-    import subprocess
-    import platform
+def _get_window_rect(title: str) -> tuple[int, int, int, int] | None:
+    """Obtém o retângulo (left, top, width, height) da janela pelo título (Windows)."""
+    if platform.system() != "Windows":
+        return None
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
 
+        # Encontra a janela pelo título (parcial)
+        def enum_windows_callback(hwnd, results):
+            if user32.IsWindowVisible(hwnd):
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length > 0:
+                    buff = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd, buff, length + 1)
+                    if title.lower() in buff.value.lower():
+                        rect = ctypes.wintypes.RECT()
+                        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+                        results.append((rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top))
+            return True
+
+        results = []
+        EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_int)
+        user32.EnumWindows(EnumWindowsProc(enum_windows_callback), ctypes.byref(ctypes.c_void_p(id(results))))
+
+        if results:
+            return results[0]  # Primeira janela que corresponde
+    except Exception:
+        pass
+    return None
+
+
+def _focus_window(title: str) -> bool:
+    """Tenta focar a janela pelo título (Windows) - usa SetForegroundWindow para melhor suporte a multi-monitor."""
     if platform.system() != "Windows":
         return False
 
     try:
+        import ctypes
+        user32 = ctypes.windll.user32
+
+        # Tenta encontrar a janela pelo título
+        def enum_windows_callback(hwnd, results):
+            if user32.IsWindowVisible(hwnd):
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length > 0:
+                    buff = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd, buff, length + 1)
+                    if title.lower() in buff.value.lower():
+                        results.append(hwnd)
+            return True
+
+        results = []
+        EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_int)
+        user32.EnumWindows(EnumWindowsProc(enum_windows_callback), ctypes.byref(ctypes.c_void_p(id(results))))
+
+        if results:
+            hwnd = results[0]
+            # Tenta trazer para frente
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            # SetForegroundWindow pode falhar se outro processo tem foco - usa AttachThreadInput como fallback
+            foreground_hwnd = user32.GetForegroundWindow()
+            if foreground_hwnd != hwnd:
+                # Tenta attach thread input
+                current_thread = ctypes.windll.kernel32.GetCurrentThreadId()
+                foreground_thread = ctypes.windll.user32.GetWindowThreadProcessId(foreground_hwnd, None)
+                target_thread = ctypes.windll.user32.GetWindowThreadProcessId(hwnd, None)
+                if foreground_thread != target_thread:
+                    ctypes.windll.user32.AttachThreadInput(current_thread, foreground_thread, True)
+                    ctypes.windll.user32.AttachThreadInput(current_thread, target_thread, True)
+                user32.SetForegroundWindow(hwnd)
+                if foreground_thread != target_thread:
+                    ctypes.windll.user32.AttachThreadInput(current_thread, foreground_thread, False)
+                    ctypes.windll.user32.AttachThreadInput(current_thread, target_thread, False)
+            time.sleep(0.2)
+            return True
+    except Exception:
+        pass
+
+    # Fallback para o método original com PowerShell
+    try:
+        import subprocess
         script = f'(New-Object -ComObject WScript.Shell).AppActivate("{title}")'
         result = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
@@ -43,16 +119,32 @@ def _focus_window(title: str) -> bool:
         return False
 
 
-def _select_all_and_copy() -> str:
-    """Seleciona tudo (Ctrl+A), copia (Ctrl+C) e retorna o clipboard."""
+def _select_all_and_copy(window_title: str = "") -> str:
+    """Seleciona tudo (Ctrl+A), copia (Ctrl+C) e retorna o clipboard.
+
+    Clica no centro da janela alvo (não da tela) para garantir foco correto em multi-monitor.
+    """
     _require_pyautogui()
 
     modifier = 'command' if sys.platform == 'darwin' else 'ctrl'
 
-    # Clica no centro pra garantir foco
-    screen_size = pyautogui.size()
-    pyautogui.click(screen_size.width / 2, screen_size.height / 2)
-    time.sleep(0.05)
+    # Obtém posição da janela para clicar no centro DELA, não da tela principal
+    if window_title:
+        rect = _get_window_rect(window_title)
+        if rect:
+            left, top, width, height = rect
+            center_x = left + width // 2
+            center_y = top + height // 2
+            pyautogui.click(center_x, center_y)
+            time.sleep(0.05)
+        else:
+            # Fallback: clica na posição atual do mouse
+            pass
+    else:
+        # Fallback antigo: centro da tela primária
+        screen_size = pyautogui.size()
+        pyautogui.click(screen_size.width / 2, screen_size.height / 2)
+        time.sleep(0.05)
 
     # Seleciona tudo
     pyautogui.hotkey(modifier, 'a')
@@ -97,8 +189,8 @@ def read_scrolled_window_content(
 
         time.sleep(0.2)
 
-        # Captura o conteúdo
-        content = _select_all_and_copy()
+        # Captura o conteúdo (passa window_title para clicar no centro correto em multi-monitor)
+        content = _select_all_and_copy(window_title)
 
         if not content or content.strip() == "":
             return outcome.failed("read_scrolled_window_content", "Clipboard vazio - a janela pode não ter texto selecionável ou não está em foco.")

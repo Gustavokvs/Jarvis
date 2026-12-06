@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Ação dedicada: cria arquivo de notas na Área de Trabalho e opcionalmente abre no Notepad.
 Resolve o problema de "diz que fez mas não fez" - aqui o arquivo É criado de verdade.

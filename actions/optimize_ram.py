@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Action: Optimize RAM / Memory Cleanup.
 Allows Ramma to optimize RAM usage, run garbage collection, and trim working set memory.

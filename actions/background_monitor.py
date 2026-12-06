@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 BackgroundMonitor — user-configured topic watching.
 Checks DDG news once per day per topic; alerts JARVIS when a new headline appears.

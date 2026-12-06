@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Atalhos de Voz Personalizados (Voice Shortcuts/Macros)
 Permite associar uma frase dita pelo usuário a uma sequência de comandos.

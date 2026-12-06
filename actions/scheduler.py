@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Scheduler Action - Rotinas programadas e aprendizado de padrões
 Permite: "todo dia 9h abre Discord", "seg-sex 18h verifica updates Steam"

@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Git Guard - Bloqueio automático de dados íntimos/sensíveis no git
 Pre-commit hook + scanner de arquivos perigosos

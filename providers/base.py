@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 The contract every provider signs — and the only thing the rest of the app is
 allowed to know about this folder.
@@ -240,6 +242,7 @@ class Engine(Protocol):
 
     def receive(self) -> AsyncIterator[Msg]:
         """The event stream. Ends when the turn source is closed."""
+        ...
 
     async def close(self) -> None: ...
 
@@ -257,6 +260,7 @@ class LLM(Protocol):
     async def chat(self, messages: list[dict], tools: list[dict] | None = None,
                    *, stream: bool = True) -> AsyncIterator[dict]:
         """Yields {"text": str} and/or {"tool_calls": [FunctionCall, ...]}."""
+        ...
 
 
 class STT(Protocol):

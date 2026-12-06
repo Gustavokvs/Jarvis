@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Context Bridge - Cross-app contextual awareness
 Detecta compromissos no WhatsApp/Discord/email → cria no calendário

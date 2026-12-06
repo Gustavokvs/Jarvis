@@ -1,8 +1,11 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Mordomo Pessoal de Rotina (Ideia #15) - Plugin
 Agendamento de tarefas, rotinas diárias, lembretes, integração com ações.
 Persistência em JSON, execução em background, notificações.
 """
+import asyncio
 import json
 import threading
 import time

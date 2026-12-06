@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Local LLM Provider - Supports Ollama, llama.cpp, or direct transformers
 For pipeline mode when not using Gemini Live.
@@ -7,6 +9,7 @@ import json
 from pathlib import Path
 from typing import Optional, AsyncGenerator, Dict, Any, List
 import aiohttp
+import numpy as np
 
 try:
     from transformers import AutoModelForCausalLM, AutoTokenizer

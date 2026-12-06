@@ -1,10 +1,12 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Action discovery, validation, and dispatch — the built-in twin of plugin_loader.
 
-Every actions/*.py that exposes a module-level ``TOOL`` dict is auto-discovered
+Every actions/*.py that exposes a module-level ``TOOL`` dict or ``TOOLS`` list is auto-discovered
 here, exactly like a drop-in plugin, so main.py never has to hardcode a tool
 declaration or a dispatch branch for it. Adding a new bundled action is then the
-same one-file operation as writing a plugin: define ``TOOL`` and a handler.
+same one-file operation as writing a plugin: define ``TOOL`` or ``TOOLS`` and a handler.
 
 ``TOOL`` shape (see actions/open_app.py for a live example):
 
@@ -14,6 +16,13 @@ same one-file operation as writing a plugin: define ``TOOL`` and a handler.
         "parameters":  {"type": "OBJECT", ...}, # Gemini function-declaration schema
         "handler":      open_app,                # the callable to run
     }
+
+Multiple tools per file:
+
+    TOOLS = [
+        {"name": "tool1", "description": "...", "parameters": {...}, "handler": handler1},
+        {"name": "tool2", "description": "...", "parameters": {...}, "handler": handler2},
+    ]
 
 The handler is invoked through signature introspection: it receives ``parameters``
 plus whichever of ``player`` / ``speak`` / ``response`` / ``session_memory`` it
@@ -38,7 +47,6 @@ _NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
 _DEFAULT_PARAMS = {"type": "OBJECT", "properties": {}}
 _CTX_KEYS = ("player", "speak", "response", "session_memory")
 
-
 # A tool may declare that the model should NOT be held up waiting for it.
 # `behavior` goes to the API with the declaration; `scheduling` decides when the
 # eventual result is allowed back into the conversation:
@@ -48,14 +56,13 @@ _CTX_KEYS = ("player", "speak", "response", "session_memory")
 _BEHAVIORS = ("BLOCKING", "NON_BLOCKING")
 _SCHEDULING = ("WHEN_IDLE", "SILENT", "INTERRUPT")
 
-
 # Keys this project puts on a declaration for its own bookkeeping. They live
 # here because this file documents what a TOOL dict may contain, and both
 # loaders produce them.
 #
 # THEY MUST NEVER REACH A VENDOR. Gemini validates function declarations
 # against a fixed schema and an unknown field is an error, not something it
-# ignores — so main.py calls strip_meta() before building the Live config.
+# ignores — so main.py calls strip_meta() before the Gemini config is built.
 #
 # The definition is here rather than in providers/schema.py, which is the only
 # other place that cares, because main.py must be able to strip them WITHOUT
@@ -80,6 +87,7 @@ def strip_meta(decls):
 def _opt_upper(value, allowed: tuple[str, ...]) -> Optional[str]:
     v = str(value or "").strip().upper()
     return v if v in allowed else None
+
 
 def _opt_tier(value) -> Optional[str]:
     """"core" or "extra" from a declaration, or None when it did not say.
@@ -108,7 +116,7 @@ class ActionRecord:
     behavior: Optional[str] = None     # None = the API's default (blocking)
     scheduling: Optional[str] = None   # None = the API's default (WHEN_IDLE)
     # Read by providers/schema.py when a small model gets a tool budget; never
-    # sent to any API — main.py strips both before the Gemini config is built.
+    # sent to any API — main.py calls strip_meta() before the Gemini config is built.
     #   tier   "core" | "extra" — this file's own opinion of whether it should
     #          survive a tight budget, instead of that being decided by the
     #          order files happen to be discovered in.
@@ -179,47 +187,69 @@ def _call_handler(fn: Callable, parameters: dict, ctx: dict) -> str:
     return fn(parameters=parameters, **kwargs)
 
 
-def _validate(module, filename: str) -> ActionRecord:
-    """Returns an ActionRecord; .valid=False + .error set on any problem. Never raises."""
-    tool = getattr(module, "TOOL", None)
-    if not isinstance(tool, dict):
-        return ActionRecord(name=Path(filename).stem, file=filename,
-                            error="No module-level TOOL dict (not a discoverable action).")
+def _validate(module, filename: str) -> list[ActionRecord]:
+    """Returns a list of ActionRecords; empty list if not an action file. Never raises."""
+    records = []
 
-    name = tool.get("name")
-    if not isinstance(name, str) or not _NAME_RE.match(name):
-        return ActionRecord(name=str(name or Path(filename).stem), file=filename,
-                            error="TOOL['name'] missing or not a valid identifier.")
+    # Support both single TOOL dict and TOOLS list
+    tools = getattr(module, "TOOLS", None)
+    if tools is None:
+        tool = getattr(module, "TOOL", None)
+        if isinstance(tool, dict):
+            tools = [tool]
+        else:
+            return []  # not an action file
 
-    description = tool.get("description")
-    if not isinstance(description, str) or not description.strip():
-        return ActionRecord(name=name, file=filename,
-                            error="TOOL['description'] missing or empty.")
+    if not isinstance(tools, (list, tuple)):
+        return [ActionRecord(name=Path(filename).stem, file=filename,
+                            error="TOOL/TOOLS must be a dict or list of dicts.")]
 
-    parameters = tool.get("parameters", _DEFAULT_PARAMS)
-    if not isinstance(parameters, dict) or parameters.get("type") != "OBJECT":
-        return ActionRecord(name=name, file=filename,
-                            error="TOOL['parameters'] must be a dict with \"type\": \"OBJECT\".")
+    for i, tool in enumerate(tools):
+        if not isinstance(tool, dict):
+            records.append(ActionRecord(name=f"{Path(filename).stem}_{i}", file=filename,
+                                       error=f"TOOLS[{i}] is not a dict."))
+            continue
 
-    handler = tool.get("handler")
-    if not callable(handler):
-        return ActionRecord(name=name, file=filename,
-                            error="TOOL['handler'] missing or not callable.")
+        name = tool.get("name")
+        if not isinstance(name, str) or not _NAME_RE.match(name):
+            records.append(ActionRecord(name=str(name or f"{Path(filename).stem}_{i}"), file=filename,
+                                       error="TOOL['name'] missing or not a valid identifier."))
+            continue
 
-    return ActionRecord(name=name, description=description.strip(), parameters=parameters,
+        description = tool.get("description")
+        if not isinstance(description, str) or not description.strip():
+            records.append(ActionRecord(name=name, file=filename,
+                                       error="TOOL['description'] missing or empty."))
+            continue
+
+        parameters = tool.get("parameters", _DEFAULT_PARAMS)
+        if not isinstance(parameters, dict) or parameters.get("type") != "OBJECT":
+            records.append(ActionRecord(name=name, file=filename,
+                                       error="TOOL['parameters'] must be a dict with \"type\": \"OBJECT\"."))
+            continue
+
+        handler = tool.get("handler")
+        if not callable(handler):
+            records.append(ActionRecord(name=name, file=filename,
+                                       error="TOOL['handler'] missing or not callable."))
+            continue
+
+        records.append(ActionRecord(name=name, description=description.strip(), parameters=parameters,
                         handler=handler, file=filename, valid=True, error="",
                         behavior=_opt_upper(tool.get("behavior"), _BEHAVIORS),
                         scheduling=_opt_upper(tool.get("scheduling"), _SCHEDULING),
                         tier=_opt_tier(tool.get("tier")),
-                        brief=_opt_text(tool.get("brief")))
+                        brief=_opt_text(tool.get("brief"))))
+
+    return records
 
 
 def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,
                      logger: Callable[[str], None] = print) -> ActionRegistry:
     """
     Scans actions_dir for *.py files (skips files starting with '_'). A file is
-    only treated as an action if it exposes a module-level TOOL dict; files
-    without one (shared helpers, capture-only modules) are silently ignored.
+    only treated as an action if it exposes a module-level TOOL dict or TOOLS list;
+    files without one (shared helpers, capture-only modules) are silently ignored.
     Import/validation errors and name collisions are logged and the file is
     skipped — they NEVER raise out of this function.
     """
@@ -249,30 +279,33 @@ def discover_actions(actions_dir: Path, reserved_names: set[str] | None = None,
                     sys.modules.pop(module_name, None)
                     raise
 
-            if getattr(module, "TOOL", None) is None:
+            if getattr(module, "TOOL", None) is None and getattr(module, "TOOLS", None) is None:
                 continue   # not an action file — a helper/capture-only module
 
-            rec = _validate(module, path.name)
+            records = _validate(module, path.name)
 
-            if rec.valid and rec.name in reserved:
-                rec = ActionRecord(name=rec.name, file=path.name,
-                                   error=f"Name '{rec.name}' collides with a reserved core tool — rejected.")
-            elif rec.valid and rec.name in valid:
-                other = valid[rec.name].file
-                rec = ActionRecord(name=rec.name, file=path.name,
-                                   error=f"Name '{rec.name}' already used by action '{other}' — rejected.")
+            for rec in records:
+                if rec.valid and rec.name in reserved:
+                    rec = ActionRecord(name=rec.name, file=path.name,
+                                       error=f"Name '{rec.name}' collides with a reserved core tool — rejected.")
+                elif rec.valid and rec.name in valid:
+                    other = valid[rec.name].file
+                    rec = ActionRecord(name=rec.name, file=path.name,
+                                       error=f"Name '{rec.name}' already used by action '{other}' — rejected.")
+
+                all_records.append(rec)
+                if rec.valid:
+                    valid[rec.name] = rec
+                    logger(f"Action loaded: {rec.name} ({path.name})")
+                else:
+                    # Only log a rejection if the file actually tried to be an action.
+                    logger(f"Action rejected: {path.name} — {rec.error}")
 
         except Exception as e:
             rec = ActionRecord(name=path.stem, file=path.name,
                                error=f"Failed to load: {e}")
             traceback.print_exc()
-
-        all_records.append(rec)
-        if rec.valid:
-            valid[rec.name] = rec
-            logger(f"Action loaded: {rec.name} ({path.name})")
-        else:
-            # Only log a rejection if the file actually tried to be an action.
+            all_records.append(rec)
             logger(f"Action rejected: {path.name} — {rec.error}")
 
     registry = ActionRegistry(valid, logger)

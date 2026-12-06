@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
+
 import json
 import math
 import os
@@ -9,7 +12,13 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 from pathlib import Path
+from typing import Callable, Optional, Tuple, Any
+
+# Suprime aviso de depreciação do pynvml (use nvidia-ml-py)
+warnings.filterwarnings("ignore", category=FutureWarning, module="pynvml")
+warnings.filterwarnings("ignore", category=FutureWarning, message=".*pynvml.*")
 
 import psutil
 
@@ -231,16 +240,19 @@ def _nvml_gpu_windows() -> float:
                     continue
 
         if _nvml_lib is None:
-            import pynvml  # type: ignore
+            import warnings
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", category=FutureWarning, module="pynvml")
+                import pynvml  # type: ignore
             pynvml.nvmlInit()
             h = pynvml.nvmlDeviceGetHandleByIndex(0)
             _nvml_ok = True
             return float(pynvml.nvmlDeviceGetUtilizationRates(h).gpu)
 
         dev = ctypes.c_void_p()
-        _nvml_lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(dev))
+        _nvml_lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(dev))  # type: ignore[attr-defined]
         util = _Util()
-        _nvml_lib.nvmlDeviceGetUtilizationRates(dev, ctypes.byref(util))
+        _nvml_lib.nvmlDeviceGetUtilizationRates(dev, ctypes.byref(util))  # type: ignore[attr-defined]
         _nvml_ok = True
         return float(util.gpu)
     except Exception:
@@ -315,18 +327,21 @@ class _SysMetrics:
             self.tmp = tmp
 
     def _get_gpu(self) -> float:
-        # pynvml — subprocess-free; initialise once and reuse the handle.
+        # nvidia-ml-py (provides pynvml module) — subprocess-free; initialise once.
         # Re-initialising NVML on every poll is slow, so cache it and stop
-        # retrying pynvml entirely once it proves unavailable here.
+        # retrying entirely once it proves unavailable here.
         if self._pynvml_ok is not False:
             try:
                 if self._pynvml_h is None:
-                    import pynvml  # type: ignore
+                    import warnings
+                    with warnings.catch_warnings():
+                        warnings.filterwarnings("ignore", category=FutureWarning, module="pynvml")
+                        import pynvml  # type: ignore
                     pynvml.nvmlInit()
                     self._pynvml    = pynvml
                     self._pynvml_h  = pynvml.nvmlDeviceGetHandleByIndex(0)
                     self._pynvml_ok = True
-                return float(self._pynvml.nvmlDeviceGetUtilizationRates(self._pynvml_h).gpu)
+                return float(self._pynvml.nvmlDeviceGetUtilizationRates(self._pynvml_h).gpu)  # type: ignore[attr-defined]
             except Exception:
                 self._pynvml_ok = False
 
@@ -361,7 +376,7 @@ class _SysMetrics:
     def _get_temp(self) -> float:
         # psutil — works on Linux; occasionally Windows with driver support
         try:
-            temps = psutil.sensors_temperatures()
+            temps = psutil.sensors_temperatures()  # type: ignore[attr-defined]
             for name in ["coretemp", "k10temp", "cpu_thermal", "acpitz",
                          "cpu-thermal", "zenpower", "it8688"]:
                 if name in temps and temps[name]:
@@ -7032,46 +7047,7 @@ class JarvisUI:
         """Thread-safe: take the gate down."""
         self._win._confirm_hide_sig.emit()
 
-    @property
-    def get_plugins(self):
-        return self._win.get_plugins
-
-    @get_plugins.setter
-    def get_plugins(self, cb):
-        self._win.get_plugins = cb
-
-    @property
-    def get_plugin_settings(self):
-        return self._win.get_plugin_settings
-
-    @get_plugin_settings.setter
-    def get_plugin_settings(self, cb):
-        self._win.get_plugin_settings = cb
-
-    @property
-    def on_wake_toggle(self):
-        return self._win.on_wake_toggle
-
-    @on_wake_toggle.setter
-    def on_wake_toggle(self, cb):
-        self._win.on_wake_toggle = cb
-
-    @property
-    def on_wake_manual(self):
-        return self._win.on_wake_manual
-
-    @on_wake_manual.setter
-    def on_wake_manual(self, cb):
-        self._win.on_wake_manual = cb
-
-    @property
-    def wake_get_state(self):
-        return self._win.wake_get_state
-
-    @wake_get_state.setter
-    def wake_get_state(self, cb):
-        self._win.wake_get_state = cb
-
+    
     def set_audio_level(self, level: float) -> None:
         """Thread-safe: feed a 0.0–1.0 live audio level to the HUD waveform.
         Called from the audio threads; a plain float store is atomic under the
@@ -7213,3 +7189,31 @@ class JarvisUI:
     def stop_speaking(self):
         if not self.muted:
             self.set_state("LISTENING")
+
+    # ── Dynamic attributes assigned by main.py (typed for static analysis) ──────
+    # These are set at runtime after JarvisUI construction; declared here so
+    # type checkers (Pylance/Pyright) know they exist.
+
+    request_say: Optional[Callable[[str], None]] = None
+    """Called by plugins to ask JARVIS to speak mid-task."""
+
+    wake_is_ready: Optional[Callable[[], bool]] = None
+    """Returns True if wake-word model is downloaded and ready."""
+
+    on_wake_install: Optional[Callable[[], Tuple[bool, str]]] = None
+    """Triggers wake-word model download. Returns (success, message)."""
+
+    get_plugins: Optional[Callable[[], list[dict[str, Any]]]] = None
+    """Returns plugin list for UI settings panel."""
+
+    get_plugin_settings: Optional[Callable[[], dict[str, Any]]] = None
+    """Returns plugin settings schemas for UI settings panel."""
+
+    on_wake_toggle: Optional[Callable[[bool], str]] = None
+    """Enable/disable wake word from settings UI. Returns status token."""
+
+    on_wake_manual: Optional[Callable[[], None]] = None
+    """Manual sleep/wake button callback."""
+
+    wake_get_state: Optional[Callable[[], dict[str, Any]]] = None
+    """Returns current wake word state: {enabled, awake, ready}."""

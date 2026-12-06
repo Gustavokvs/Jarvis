@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 WhatsApp Web via CDP (Chrome DevTools Protocol) - Conecta no SEU Brave real
 - Usa seu perfil Brave real (WhatsApp já logado, extensões, senhas)

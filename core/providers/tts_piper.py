@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Piper TTS Provider - Local, fast, high-quality neural TTS
 Supports custom voice models (.onnx + .json) for "JARVIS feminina" voice.

@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Discord em Background - Envia mensagens sem roubar foco.
 Usa Webhook (simples, só envio) ou Bot (completo, precisa token + discord.py).

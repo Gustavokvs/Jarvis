@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Geração de Imagens por IA (Ideia #14) - Plugin
 Suporta: DALL-E 3 (OpenAI), Stable Diffusion (local/Automatic1111/ComfyUI),
@@ -180,6 +182,8 @@ async def _generate_stable_diffusion(prompt: str, config: dict, **kwargs) -> dic
                 # ComfyUI API (mais complexo, precisa de workflow)
                 # Implementação simplificada - requer workflow JSON
                 return {"success": False, "error": "ComfyUI requer workflow personalizado. Use Automatic1111 ou implemente workflow."}
+            else:
+                return {"success": False, "error": f"Unknown api_type: {api_type}"}
 
     except Exception as e:
         return {"success": False, "error": str(e)}

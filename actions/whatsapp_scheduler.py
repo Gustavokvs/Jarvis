@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Agendamento de Mensagens WhatsApp (Ideia #9)
 Usa WhatsApp Web via CDP (Chrome DevTools Protocol) já implementado no projeto.

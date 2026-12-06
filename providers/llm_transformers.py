@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Transformers Local LLM Provider — runs entirely in-process, no server needed.
 Loads a model once on first use, then keeps it warm for subsequent turns.

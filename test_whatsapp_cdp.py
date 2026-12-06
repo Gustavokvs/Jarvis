@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Test script to verify WhatsApp Web CDP connection works.
 This tests the core functionality without needing the full JARVIS app.

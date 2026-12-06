@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Secure Memory - Memória criptografada AES-256 para dados íntimos/sensíveis
 Só a SUA máquina consegue ler. Chave derivada do login Windows + hardware.

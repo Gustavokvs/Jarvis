@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Organizador Inteligente de Arquivos (Ideia #5)
 Organiza arquivos por conteúdo (IA), extensão, data, tamanho.

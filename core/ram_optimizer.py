@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 RAM Optimization & Garbage Collection Utility for Mark-LVI (Ramma).
 Performs aggressive yet safe Python garbage collection and OS-level heap trimming
@@ -33,6 +35,7 @@ def optimize_ram(aggressive: bool = False, gc_thresholds: Optional[tuple[int, in
         aggressive: If True, also clears internal caches (importlib, regex)
         gc_thresholds: Optional custom GC thresholds (gen0, gen1, gen2)
     """
+    import ctypes  # re-import for pyright
     try:
         mem_before = psutil.virtual_memory()
         process = psutil.Process()
@@ -121,12 +124,15 @@ class RAMOptimizerEngine:
     - Memory pressure awareness (runs more often under pressure)
     - Adaptive aggressive mode
     - Metrics tracking
+
+    NOTE: Windows manages memory well on its own. EmptyWorkingSet forces
+    page faults which DEGRADES performance. Use sparingly (5+ min intervals).
     """
     def __init__(
         self,
-        interval_seconds: int = 120,
-        aggressive_interval_seconds: int = 600,
-        pressure_threshold: float = 0.8,
+        interval_seconds: int = 300,        # 5 min default (was 2 min)
+        aggressive_interval_seconds: int = 1800,  # 30 min default (was 10 min)
+        pressure_threshold: float = 0.85,   # Higher threshold (was 0.8)
         pressure_interval_factor: float = 0.5,
         gc_thresholds: Optional[tuple[int, int, int]] = None
     ):

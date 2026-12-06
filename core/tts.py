@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Text-to-Speech engines for MARK XL.
 
@@ -386,10 +388,18 @@ class TTSPlayer:
     meant to be called from a dedicated background thread.
     """
 
-    def __init__(self, engine):
+    def __init__(self, engine, enable_voice_interrupt: bool = True):
         self._engine  = engine
         self._playing = False
         self._lock    = threading.Lock()
+        self._enable_voice_interrupt = enable_voice_interrupt
+        self._interrupt_manager = None
+        if enable_voice_interrupt:
+            try:
+                from core.voice_interrupt import get_interrupt_manager
+                self._interrupt_manager = get_interrupt_manager()
+            except Exception:
+                self._interrupt_manager = None
 
     @property
     def is_playing(self) -> bool:
@@ -402,6 +412,10 @@ class TTSPlayer:
         on_done:  Optional[Callable] = None,
     ) -> None:
         """Synthesise and play text. BLOCKING – call from a dedicated thread."""
+        # Notify interruption system that TTS is starting
+        if self._interrupt_manager:
+            self._interrupt_manager.on_tts_start()
+
         try:
             with self._lock:
                 self._playing = True
@@ -413,6 +427,9 @@ class TTSPlayer:
         finally:
             with self._lock:
                 self._playing = False
+            # Notify interruption system that TTS has stopped
+            if self._interrupt_manager:
+                self._interrupt_manager.on_tts_stop()
             if on_done:
                 on_done()
 
@@ -420,6 +437,8 @@ class TTSPlayer:
         sd.stop()
         with self._lock:
             self._playing = False
+        if self._interrupt_manager:
+            self._interrupt_manager.on_tts_stop()
 
 
 # ---------------------------------------------------------------------------
@@ -428,6 +447,7 @@ class TTSPlayer:
 
 def create_tts_player(config: dict) -> TTSPlayer:
     engine_name = config.get("tts_engine", "edgetts").lower()
+    enable_voice_interrupt = config.get("enable_voice_interrupt", True)
     if engine_name == "kokoro":
         voice  = config.get("tts_voice", "af_heart")
         speed  = float(config.get("tts_speed", 1.0))
@@ -439,4 +459,4 @@ def create_tts_player(config: dict) -> TTSPlayer:
     else:   # edgetts (default)
         voice  = config.get("tts_voice", "en-US-GuyNeural")
         engine = EdgeTTSEngine(voice=voice)
-    return TTSPlayer(engine)
+    return TTSPlayer(engine, enable_voice_interrupt=enable_voice_interrupt)

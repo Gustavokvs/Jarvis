@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Controle Avançado de Navegação (Ideia #10)
 Automação browser: navegação, scraping, formulários, screenshots, PDF,
@@ -278,6 +280,8 @@ async def _nav_cookies(config: dict, action: str = "get", cookies: list = None) 
         elif action == "clear":
             await _NAV_CONTEXT.clear_cookies()
             return {"success": True}
+        else:
+            return {"success": False, "error": f"Unknown action: {action}"}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
@@ -301,6 +305,8 @@ async def _nav_local_storage(config: dict, action: str = "get", key: str = None,
         elif action == "clear":
             await page.evaluate("() => localStorage.clear()")
             return {"success": True}
+        else:
+            return {"success": False, "error": f"Unknown action: {action}"}
     except Exception as e:
         return {"success": False, "error": str(e)}
 

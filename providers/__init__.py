@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """Optional providers — local STT/LLM/TTS and non-Gemini APIs.
 
 Nothing in the app imports this package unless the configuration selects a

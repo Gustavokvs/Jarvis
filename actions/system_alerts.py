@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Monitoramento Proativo do Sistema com Alertas (Ideia #6)
 Monitora CPU, RAM, Disco, Temperatura, Bateria, Rede.

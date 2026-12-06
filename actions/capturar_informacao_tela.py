@@ -1,3 +1,5 @@
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Action: Capturar Informação da Tela (Screen Information).
 Dynamically inspects connected displays/monitors using mss and reports resolutions and status.

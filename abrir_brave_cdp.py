@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
+# pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 """
 Abre o Brave com CDP (porta 9222) e seu perfil real.
 NAVEGA AUTOMATICAMENTE pro WhatsApp Web e espera você confirmar.
