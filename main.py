@@ -505,24 +505,46 @@ def _is_wake_command(text: str) -> bool:
     norm = _normalize_text(text)
     if not norm:
         return False
+    # Se contém comando de sleep explícito, NÃO é wake
+    sleep_keywords = [
+        "para de me ouvir",
+        "nao me escuta",
+        "nao me escute",
+        "vai dormir",
+        "pode dormir",
+        "dorme",
+        "fica em silencio",
+        "fique em silencio",
+        "silencio total",
+        "desliga",
+        "vai descansar",
+    ]
+    if any(k in norm for k in sleep_keywords):
+        return False
+    # Wake patterns - mais específicos: exigem que a palavra de ativação esteja no início
     wake_patterns = [
-        r"\bacorda\b",
-        r"\bta ai\b",
-        r"\bvoce ta ai\b",
-        r"\bei ramma\b",
-        r"\bei rama\b",
-        r"\bhey ramma\b",
-        r"\bhey rama\b",
-        r"\bme escuta\b",
-        r"\bescuta aqui\b",
-        r"\bfala comigo\b",
-        r"\bjarvis\b",
-        r"\bramma\b",
-        r"\brama\b",
-        r"\boi ramma\b",
-        r"\boi rama\b",
-        r"\bola ramma\b",
-        r"\bola rama\b",
+        r"^acorda\b",
+        r"^ta ai\b",
+        r"^voce ta ai\b",
+        r"^ei ramma\b",
+        r"^ei rama\b",
+        r"^hey ramma\b",
+        r"^hey rama\b",
+        r"^hey jarvis\b",
+        r"^me escuta\b",
+        r"^escuta aqui\b",
+        r"^fala comigo\b",
+        r"^jarvis\b",
+        r"^ramma\b",
+        r"^rama\b",
+        r"^oi ramma\b",
+        r"^oi rama\b",
+        r"^ola ramma\b",
+        r"^ola rama\b",
+        # Permite "ei/oi/ola" no início como saudação casual
+        r"^ei\b",
+        r"^oi\b",
+        r"^ola\b",
     ]
     return any(bool(re.search(p, norm)) for p in wake_patterns)
 
