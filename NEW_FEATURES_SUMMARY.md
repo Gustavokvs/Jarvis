@@ -100,11 +100,22 @@
 from core.voice_interrupt import InterruptConfig
 
 self._interrupt_manager = init_voice_interrupt(InterruptConfig(
-    vad_aggressiveness=2,        # 0=menos sensível, 3=mais sensível
-    min_speech_frames=3,         # frames consecutivos de fala
-    min_speech_duration_ms=300,  # duração mínima antes de interromper
-    mic_gain=1.5,                # boost de ganho do microfone
-    min_rms_threshold=0.01,      # threshold de energia mínima
+    mode="phrase",                    # phrase-based mode (recommended)
+    interrupt_phrases=(               # phrases that trigger interruption
+        "ramma para de falar", "ramma para", "ramma, para",
+        "para de falar", "para ramma", "calma ramma", "espera ramma",
+        "rampa para de falar",       # common misrecognition
+        # ASR error variations for "Ramma"
+        "gama para de falar", "gama para", "hama para de falar", "hama para",
+        "hamma para de falar", "hamma para", "rama para de falar", "rama para",
+        "amma para de falar", "amma para", "rahma para de falar", "rahma para",
+        "lamma para de falar", "lamma para",
+    ),
+    record_duration_s=2.5,           # seconds to record after speech detected
+    min_speech_duration_ms=150,      # min speech before recording (faster response)
+    vad_aggressiveness=2,            # VAD sensitivity (0-3, 2=balanced)
+    mic_gain=1.0,                    # NO additional gain (main callback applies MIC_GAIN=6.0)
+    min_rms_threshold=0.01,          # min energy threshold (for 6x boosted audio)
 ))
 ```
 

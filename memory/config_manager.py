@@ -262,6 +262,17 @@ def save_media_resolution(value: str) -> None:
     _save_flag("media_resolution", v if v in MEDIA_RESOLUTIONS else "medium")
 
 
+def get_tts_volume() -> float:
+    """Get persisted TTS volume (0.0 to 1.0)."""
+    return float(_get_cached_config().get("tts_volume", 1.0))
+
+
+def save_tts_volume(volume: float) -> None:
+    """Save TTS volume (0.0 to 1.0)."""
+    v = max(0.0, min(1.0, float(volume)))
+    _save_flag("tts_volume", v)
+
+
 def _save_flag(key: str, value) -> None:
     """Read-modify-write one key without disturbing the rest of the config."""
     ensure_config_dir()

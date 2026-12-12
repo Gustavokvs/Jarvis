@@ -53,7 +53,7 @@ def limpar_backups_antigos():
             try:
                 caminho.unlink()
                 removidos += 1
-                print(f"[Limpeza 🗑️] Removido antigo: {nome}")
+                print(f"[Limpeza [DEL]] Removido antigo: {nome}")
             except OSError:
                 pass
 
@@ -64,7 +64,7 @@ def limpar_backups_antigos():
         try:
             caminho.unlink()
             removidos += 1
-            print(f"[Limpeza 🗑️] Limite ZIP excedido: {nome}")
+            print(f"[Limpeza [DEL]] Limite ZIP excedido: {nome}")
         except OSError:
             pass
 
@@ -75,14 +75,14 @@ def limpar_backups_antigos():
         try:
             caminho.unlink()
             removidos += 1
-            print(f"[Limpeza 🗑️] Limite snapshot excedido: {nome}")
+            print(f"[Limpeza [DEL]] Limite snapshot excedido: {nome}")
         except OSError:
             pass
 
     if removidos > 0:
-        print(f"[Limpeza 🗑️] Total removido: {removidos} arquivo(s)\n")
+        print(f"[Limpeza [DEL]] Total removido: {removidos} arquivo(s)\n")
     else:
-        print(f"[Limpeza 🗑️] Nenhum backup antigo para remover.\n")
+        print(f"[Limpeza [DEL]] Nenhum backup antigo para remover.\n")
 
 
 def criar_backup_geral():
@@ -93,7 +93,7 @@ def criar_backup_geral():
     agora = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     nome_zip = backup_dir / f"backup_completo_{agora}.zip"
 
-    print(f"[Segurança 🛡️] Criando Ponto de Restauração Geral...")
+    print(f"[Segurança [SAFE]] Criando Ponto de Restauração Geral...")
     with zipfile.ZipFile(nome_zip, "w", zipfile.ZIP_DEFLATED) as zipf:
         for root, dirs, files in os.walk(HERE):
             root_path = Path(root)
@@ -110,7 +110,7 @@ def criar_backup_geral():
                 except OSError:
                     pass
 
-    print(f"[Segurança 🛡️] Ponto de Restauração salvo em: {nome_zip}\n")
+    print(f"[Segurança [SAFE]] Ponto de Restauração salvo em: {nome_zip}\n")
 
 
 # Diretórios a ignorar no mapeamento e backup (nomes exatos, não substrings)
@@ -200,7 +200,7 @@ def criar_snapshot(arquivos_modificados: list[str]) -> dict[str, Path]:
             shutil.copy2(origem, destino)
             backups_feitos[arquivo] = destino
         except OSError as e:
-            print(f"[Snapshot ⚠️] Falha ao copiar {arquivo}: {e}")
+            print(f"[Snapshot [WARN]] Falha ao copiar {arquivo}: {e}")
 
     return backups_feitos
 
@@ -210,14 +210,14 @@ def restaurar_snapshot(backups_feitos: dict[str, Path]) -> bool:
     restaurados = 0
     for arquivo_original, arquivo_backup in backups_feitos.items():
         if not arquivo_backup.exists():
-            print(f"[Rollback ⚠️] Backup não encontrado para {arquivo_original}")
+            print(f"[Rollback [WARN]] Backup não encontrado para {arquivo_original}")
             continue
         try:
             shutil.copy2(arquivo_backup, HERE / arquivo_original)
             restaurados += 1
             print(f"[Rollback ⏪] Arquivo {arquivo_original} restaurado para a versão funcional.")
         except OSError as e:
-            print(f"[Rollback ❌] Falha ao restaurar {arquivo_original}: {e}")
+            print(f"[Rollback [ERR]] Falha ao restaurar {arquivo_original}: {e}")
     return restaurados > 0
 
 
@@ -253,13 +253,31 @@ def _ler_stderr_seguro(processo: subprocess.Popen | None) -> str:
         return f"Falha ao ler stderr: {e}"
 
 
+def _start_output_readers(processo: subprocess.Popen, prefix: str = "") -> None:
+    """Start background threads to continuously read stdout/stderr and prevent pipe blocking."""
+    def _read_stream(stream, name):
+        try:
+            for line in iter(stream.readline, ''):
+                if line:
+                    print(f"{prefix}[{name}] {line.rstrip()}")
+        except Exception:
+            pass
+
+    if processo.stdout:
+        t = threading.Thread(target=_read_stream, args=(processo.stdout, "OUT"), daemon=True)
+        t.start()
+    if processo.stderr:
+        t = threading.Thread(target=_read_stream, args=(processo.stderr, "ERR"), daemon=True)
+        t.start()
+
+
 def _nome_crash_log() -> Path:
     """Gera nome único para log de crash com timestamp."""
     return HERE / PASTA_BACKUP / f"crash_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
 
 
 print("=========================================================")
-print(" 🚀 MODO DEV BLINDADO [COM COLETA DE CRASH LOGS]")
+print(" [START] MODO DEV BLINDADO [COM COLETA DE CRASH LOGS]")
 print(" 1. Ponto de Restauração Inicial")
 print(" 2. Proteção Anti-Autosave")
 print(" 3. Auto'-Rollback em caso de falha fatal (Crash)")
@@ -270,12 +288,14 @@ print("=========================================================\n")
 # Limpeza de backups antigos (roda antes de criar novos)
 limpar_backups_antigos()
 
-print("[Segurança 🛡️] Criando Ponto de Restauração Geral (ZIP completo)...")
+print("[Segurança [SAFE]] Criando Ponto de Restauração Geral (ZIP completo)...")
 criar_backup_geral()
 
 # Inicia a IA automaticamente na abertura
-print("[DevMode 🚀] Iniciando IA...")
+print("[DevMode [START]] Iniciando IA...")
 processo = iniciar_ia()
+# Start background threads to read stdout/stderr and prevent pipe blocking
+_start_output_readers(processo, "[IA]")
 arquivos_anteriores = mapear_arquivos()
 
 try:
@@ -290,12 +310,12 @@ try:
             if verificar_sintaxe(modificados):
                 # Só reinicia se a IA estiver rodando
                 if not is_running(processo):
-                    print(f"\n[DevMode ⏸️] IA não está rodando — alteração em {modificados[0]} salva, mas não reiniciando.")
+                    print(f"\n[DevMode [PAUSE]] IA não está rodando — alteração em {modificados[0]} salva, mas não reiniciando.")
                     arquivos_anteriores = mapear_arquivos()
                     continue
 
                 backups = criar_snapshot(modificados)
-                print(f"\n[DevMode 🔄] Alteração em {modificados[0]} aprovada. Reiniciando a IA...")
+                print(f"\n[DevMode [RESTART]] Alteração em {modificados[0]} aprovada. Reiniciando a IA...")
 
                 # Kill seguro: SIGTERM primeiro, depois SIGKILL se necessário
                 if is_running(processo):
@@ -310,6 +330,7 @@ try:
                             pass
 
                 processo = iniciar_ia()
+                _start_output_readers(processo, "[IA]")
 
                 # Camada 4: Teste de Sobrevivência
                 time.sleep(STARTUP_GRACE_SECONDS)
@@ -327,18 +348,19 @@ try:
                     except OSError:
                         pass
 
-                    print("\n[CRASH DETECTADO 💥] O código novo fez a IA fechar sozinha!")
-                    print(f"[Log 📝] Erro detalhado salvo em: {caminho_log}")
+                    print("\n[CRASH DETECTADO [CRASH]] O código novo fez a IA fechar sozinha!")
+                    print(f"[Log [LOG]] Erro detalhado salvo em: {caminho_log}")
                     print("[Emergência 🚨] Iniciando protocolo de reversão...")
 
                     if restaurar_snapshot(backups):
-                        print("[DevMode 🔄] Ressuscitando a IA com o código antigo...\n")
+                        print("[DevMode [RESTART]] Ressuscitando a IA com o código antigo...\n")
                         processo = iniciar_ia()
+                        _start_output_readers(processo, "[IA]")
                     else:
-                        print("[DevMode ❌] Falha no rollback — verifique backups manualmente.")
+                        print("[DevMode [ERR]] Falha no rollback — verifique backups manualmente.")
                         processo = None
                 else:
-                    print("[Sucesso ✅] IA reiniciada e estável com o novo código!\n")
+                    print("[Sucesso [OK]] IA reiniciada e estável com o novo código!\n")
 
             # Atualiza o mapa de arquivos independentemente do resultado
             arquivos_anteriores = mapear_arquivos()

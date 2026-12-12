@@ -109,12 +109,14 @@ class PipelineEngine:
     """STT -> LLM -> TTS, wearing the Live session's interface."""
 
     def __init__(self, llm, stt=None, tts=None, *, config=None,
-                 log=None, history_chars: int = _DEFAULT_HISTORY_CHARS):
+                 log=None, history_chars: int = _DEFAULT_HISTORY_CHARS,
+                 tts_volume: float = 1.0):
         self._llm = llm
         self._stt = stt
         self._tts = tts
         self._log = log or (lambda m: None)
         self._history_chars = history_chars
+        self._tts_volume = max(0.0, min(1.0, tts_volume))
 
         self.caps = dict(DEFAULT_CAPS)
         llm_caps = getattr(llm, "caps", {}) or {}
@@ -141,6 +143,10 @@ class PipelineEngine:
         self._declarations: list = []
         if config is not None:
             self._read_config(config)
+
+    def set_tts_volume(self, volume: float) -> None:
+        """Update TTS volume at runtime (0.0 to 1.0)."""
+        self._tts_volume = max(0.0, min(1.0, volume))
 
         self._history: list[dict] = []
         self._queue: asyncio.Queue = asyncio.Queue()
@@ -599,6 +605,10 @@ class PipelineEngine:
         if not text.strip():
             return
         from . import audio as _a
+        from memory.config_manager import get_tts_volume
+
+        # Reload TTS volume from config at runtime (allows runtime volume changes via mudar_volume)
+        self._tts_volume = get_tts_volume()
 
         t0 = time.monotonic()
         first = None
@@ -610,6 +620,9 @@ class PipelineEngine:
         language = getattr(self._stt, "detected_language", "")
         if language and _accepts_language(self._tts):
             kwargs["language"] = language
+        # Pass TTS volume (persisted setting from mudar_volume)
+        if self._tts_volume != 1.0:
+            kwargs["volume"] = self._tts_volume
         try:
             async for pcm in self._tts.speak(text, **kwargs):
                 if pcm:

@@ -104,6 +104,11 @@ def _launch_windows(app_name: str) -> bool:
          without a command line for anything to be appended to.
       3. the Start Menu, typed like a person would.
     """
+    # Browser aliases that should fall back to system default if not installed
+    _BROWSER_ALIASES = {"chrome", "google chrome", "firefox", "edge", "msedge", "opera", "brave", "vivaldi"}
+
+    is_browser = app_name.lower() in _BROWSER_ALIASES
+
     resolved = shutil.which(app_name)
     if resolved:
         try:
@@ -126,6 +131,16 @@ def _launch_windows(app_name: str) -> bool:
             return True
         except Exception as exc:
             print(f"[open_app] startfile failed for {app_name!r}: {exc}")
+
+    # If it's a browser that's not installed, use system default browser instead of desktop search
+    if is_browser:
+        try:
+            import webbrowser
+            webbrowser.open("about:blank")
+            print(f"[open_app] '{app_name}' not found — opened system default browser")
+            return True
+        except Exception as exc:
+            print(f"[open_app] default browser failed: {exc}")
 
     return _desktop_search(app_name)
 

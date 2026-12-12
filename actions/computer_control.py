@@ -3,7 +3,6 @@
 #computer_control.py
 import io
 import threading
-from core import tts
 import json
 import platform
 import re

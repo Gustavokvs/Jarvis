@@ -7,6 +7,7 @@ Funciona no Bloco de Notas, editores, terminais, etc.
 import sys
 import time
 import platform
+import traceback
 from core import outcome
 from core.lazyimport import LazyModule, installed
 
@@ -15,6 +16,16 @@ _PYPERCLIP = installed("pyperclip")
 
 pyautogui = LazyModule("pyautogui")
 pyperclip = LazyModule("pyperclip")
+
+# Configurações de delay ajustáveis para multi-monitor
+_CLIPBOARD_DELAYS = {
+    "focus_settle": 0.3,      # Tempo para janela ganhar foco (era 0.2)
+    "post_click": 0.1,        # Após clicar no centro da janela (era 0.05)
+    "post_select_all": 0.2,   # Após Ctrl+A (era 0.1)
+    "post_copy": 0.3,         # Após Ctrl+C (era 0.15) - crucial para multi-monitor
+    "clipboard_read_retry": 3, # Tentativas de ler clipboard
+    "clipboard_retry_wait": 0.1,
+}
 
 
 def _require_pyautogui():
@@ -100,7 +111,7 @@ def _focus_window(title: str) -> bool:
                 if foreground_thread != target_thread:
                     ctypes.windll.user32.AttachThreadInput(current_thread, foreground_thread, False)
                     ctypes.windll.user32.AttachThreadInput(current_thread, target_thread, False)
-            time.sleep(0.2)
+            time.sleep(_CLIPBOARD_DELAYS["focus_settle"])
             return True
     except Exception:
         pass
@@ -119,7 +130,24 @@ def _focus_window(title: str) -> bool:
         return False
 
 
-def _select_all_and_copy(window_title: str = "") -> str:
+def _read_clipboard_with_retry(player=None) -> str:
+    """Lê clipboard com retry - essencial para multi-monitor onde o clipboard pode demorar."""
+    if not _require_pyperclip():
+        return ""
+
+    for attempt in range(_CLIPBOARD_DELAYS["clipboard_read_retry"]):
+        try:
+            content = pyperclip.paste()
+            if content and content.strip():
+                return content
+        except Exception:
+            pass
+        if attempt < _CLIPBOARD_DELAYS["clipboard_read_retry"] - 1:
+            time.sleep(_CLIPBOARD_DELAYS["clipboard_retry_wait"])
+    return ""
+
+
+def _select_all_and_copy(window_title: str = "", player=None) -> str:
     """Seleciona tudo (Ctrl+A), copia (Ctrl+C) e retorna o clipboard.
 
     Clica no centro da janela alvo (não da tela) para garantir foco correto em multi-monitor.
@@ -136,7 +164,7 @@ def _select_all_and_copy(window_title: str = "") -> str:
             center_x = left + width // 2
             center_y = top + height // 2
             pyautogui.click(center_x, center_y)
-            time.sleep(0.05)
+            time.sleep(_CLIPBOARD_DELAYS["post_click"])
         else:
             # Fallback: clica na posição atual do mouse
             pass
@@ -144,22 +172,115 @@ def _select_all_and_copy(window_title: str = "") -> str:
         # Fallback antigo: centro da tela primária
         screen_size = pyautogui.size()
         pyautogui.click(screen_size.width / 2, screen_size.height / 2)
-        time.sleep(0.05)
+        time.sleep(_CLIPBOARD_DELAYS["post_click"])
 
     # Seleciona tudo
     pyautogui.hotkey(modifier, 'a')
-    time.sleep(0.1)
+    time.sleep(_CLIPBOARD_DELAYS["post_select_all"])
 
     # Copia
     pyautogui.hotkey(modifier, 'c')
-    time.sleep(0.15)
+    time.sleep(_CLIPBOARD_DELAYS["post_copy"])
 
-    # Lê clipboard
-    if _require_pyperclip():
-        return pyperclip.paste() or ""
+    # Lê clipboard com retry
+    content = _read_clipboard_with_retry(player)
+    if content:
+        return content
 
     # Fallback: Ctrl+V num editor temporário (não ideal)
-    return "[ERRO: pyperclip não instalado - pip install pyperclip]"
+    return "[ERRO: Clipboard vazio após múltiplas tentativas. Verifique se a janela tem texto selecionável e pyperclip está instalado.]"
+
+
+def _try_uiautomation_capture(window_title: str) -> str | None:
+    """Tenta capturar texto via UI Automation (Windows) - não depende de clipboard.
+
+    Mais confiável para multi-monitor e apps que não respondem bem a Ctrl+A/Ctrl+C.
+    Requer: pip install comtypes
+    """
+    if platform.system() != "Windows":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        import comtypes
+        from comtypes import client as cc
+        from comtypes.gen import UIAutomationClient as uia
+    except Exception:
+        return None
+
+    try:
+        # Inicializa UI Automation
+        uia_auto = cc.CreateObject(uia.CUIAutomation)
+        if not uia_auto:
+            return None
+
+        # Encontra a janela
+        user32 = ctypes.windll.user32
+        hwnd = None
+
+        def enum_windows_callback(hwnd_found, results):
+            if user32.IsWindowVisible(hwnd_found):
+                length = user32.GetWindowTextLengthW(hwnd_found)
+                if length > 0:
+                    buff = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd_found, buff, length + 1)
+                    if window_title.lower() in buff.value.lower():
+                        results.append(hwnd_found)
+            return True
+
+        results = []
+        EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_int, ctypes.c_int)
+        user32.EnumWindows(EnumWindowsProc(enum_windows_callback), ctypes.byref(ctypes.c_void_p(id(results))))
+
+        if not results:
+            return None
+        hwnd = results[0]
+
+        # Obtém elemento da janela
+        element = uia_auto.ElementFromHandle(hwnd)
+        if not element:
+            return None
+
+        # Procura por elementos de texto (TextPattern)
+        condition = uia_auto.CreatePropertyCondition(uia.UIA_ControlTypePropertyId, uia.UIA_TextControlTypeId)
+        text_elements = element.FindAll(uia.TreeScope_Subtree, condition)
+
+        if text_elements.Length == 0:
+            # Tenta DocumentControlType (editores, navegadores)
+            condition = uia_auto.CreatePropertyCondition(uia.UIA_ControlTypePropertyId, uia.UIA_DocumentControlTypeId)
+            text_elements = element.FindAll(uia.TreeScope_Subtree, condition)
+
+        if text_elements.Length == 0:
+            return None
+
+        # Extrai texto de todos os elementos encontrados
+        texts = []
+        for i in range(text_elements.Length):
+            el = text_elements.GetElement(i)
+            try:
+                pattern = el.GetCurrentPattern(uia.UIA_TextPatternId)
+                if pattern:
+                    range_all = pattern.DocumentRange
+                    if range_all:
+                        text = range_all.GetText(-1)
+                        if text and text.strip():
+                            texts.append(text.strip())
+            except Exception:
+                continue
+
+        if texts:
+            # Remove duplicatas mantendo ordem
+            seen = set()
+            unique_texts = []
+            for t in texts:
+                if t not in seen:
+                    seen.add(t)
+                    unique_texts.append(t)
+            return "\n\n".join(unique_texts)
+
+    except Exception:
+        pass
+    return None
 
 
 def read_scrolled_window_content(
@@ -171,6 +292,7 @@ def read_scrolled_window_content(
     params = parameters or {}
     window_title = params.get("window_title", "").strip()
     scroll_pause = params.get("scroll_pause", 0.1)
+    use_uia = params.get("use_uiautomation", False)  # Novo parâmetro opcional
 
     if not window_title:
         return outcome.failed("read_scrolled_window_content", "Parâmetro 'window_title' obrigatório.")
@@ -179,7 +301,15 @@ def read_scrolled_window_content(
         return outcome.failed("read_scrolled_window_content", "PyAutoGUI não instalado. Rode: pip install pyautogui")
 
     if player:
-        print(f"[ReadScrolledWindow] Lendo janela: '{window_title}'")
+        print(f"[ReadScrolledWindow] Lendo janela: '{window_title}' (UIA: {use_uia})")
+
+    # Tenta UI Automation primeiro se solicitado (mais confiável para multi-monitor)
+    if use_uia:
+        uia_content = _try_uiautomation_capture(window_title)
+        if uia_content and uia_content.strip():
+            if player:
+                player.write_log(f"[ReadScrolledWindow] ✅ Capturado via UI Automation: {len(uia_content)} chars")
+            return outcome.done("read_scrolled_window_content", content=uia_content[:50000])
 
     try:
         # Tenta focar a janela
@@ -187,13 +317,20 @@ def read_scrolled_window_content(
         if not focused and player:
             player.write_log(f"[ReadScrolledWindow] ⚠️ Não consegui focar '{window_title}' - assumindo que já está em foco")
 
-        time.sleep(0.2)
+        time.sleep(_CLIPBOARD_DELAYS["focus_settle"])
 
         # Captura o conteúdo (passa window_title para clicar no centro correto em multi-monitor)
-        content = _select_all_and_copy(window_title)
+        content = _select_all_and_copy(window_title, player)
 
         if not content or content.strip() == "":
-            return outcome.failed("read_scrolled_window_content", "Clipboard vazio - a janela pode não ter texto selecionável ou não está em foco.")
+            # Último recurso: tenta UI Automation se ainda não tentou
+            if not use_uia:
+                uia_content = _try_uiautomation_capture(window_title)
+                if uia_content and uia_content.strip():
+                    if player:
+                        player.write_log(f"[ReadScrolledWindow] ✅ Fallback UI Automation: {len(uia_content)} chars")
+                    return outcome.done("read_scrolled_window_content", content=uia_content[:50000])
+            return outcome.failed("read_scrolled_window_content", "Clipboard vazio - a janela pode não ter texto selecionável ou não está em foco. Tente use_uiautomation=true.")
 
         if player:
             player.write_log(f"[ReadScrolledWindow] ✅ Capturado {len(content)} chars de '{window_title}'")
@@ -209,9 +346,11 @@ TOOL = {
     "name": "read_scrolled_window_content",
     "description": (
         "Lê TODO o conteúdo textual de uma janela com rolagem (Bloco de Notas, editores, terminais, etc.). "
-        "Foca a janela, faz Ctrl+A + Ctrl+C e lê o clipboard. "
-        "Útil para ler textos longos, logs, código, sem precisar rolar manualmente. "
-        "Requer: pyautogui + pyperclip (pip install pyautogui pyperclip)."
+        "Método padrão: foca a janela, faz Ctrl+A + Ctrl+C e lê o clipboard (com retry e delays otimizados para multi-monitor). "
+        "Método alternativo (use_uiautomation=true): usa UI Automation do Windows para extrair texto diretamente - "
+        "mais confiável, não depende de clipboard, funciona melhor em segundo monitor. "
+        "Requer: pyautogui + pyperclip (pip install pyautogui pyperclip); "
+        "UI Automation opcional: pip install comtypes."
     ),
     "tier": "core",
     "parameters": {
@@ -225,6 +364,11 @@ TOOL = {
                 "type": "NUMBER",
                 "description": "Pausa entre ações (padrão: 0.1s).",
                 "default": 0.1
+            },
+            "use_uiautomation": {
+                "type": "BOOLEAN",
+                "description": "Usa UI Automation do Windows em vez de clipboard. Mais confiável para multi-monitor e apps que não respondem a Ctrl+A/Ctrl+C. Requer: pip install comtypes.",
+                "default": False
             }
         },
         "required": ["window_title"]
