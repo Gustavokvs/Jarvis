@@ -617,7 +617,14 @@ class PipelineEngine:
         # one per language. A voice that does not take the argument never sees
         # it — this is the only place that knows both halves.
         kwargs = {}
-        language = getattr(self._stt, "detected_language", "")
+        language = ""
+        if self._stt:
+            # Use thread-safe getter if available
+            lang_getter = getattr(self._stt, "get_detected_language", None)
+            if callable(lang_getter):
+                language = lang_getter()
+            else:
+                language = getattr(self._stt, "detected_language", "")
         if language and _accepts_language(self._tts):
             kwargs["language"] = language
         # Pass TTS volume (persisted setting from mudar_volume)

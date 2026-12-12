@@ -387,6 +387,16 @@ def get_index_stats() -> dict:
     }
 
 
+def clear_index() -> None:
+    """Clear the entire semantic index (memory and disk)."""
+    global _index, _initialized
+    _index = {}
+    _initialized = True  # Keep initialized to allow re-adding
+    if INDEX_FILE.exists():
+        INDEX_FILE.unlink()
+    print("[SemanticMemory] Index cleared")
+
+
 # ─── Quick Test ──────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":

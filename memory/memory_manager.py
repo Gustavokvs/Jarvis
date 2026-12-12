@@ -123,17 +123,28 @@ def set_trim_notifier(fn) -> None:
 
 
 def _trim_to_limit(memory: dict) -> dict:
-    if len(json.dumps(memory, ensure_ascii=False)) <= MEMORY_MAX_CHARS:
+    """Trim memory to max size. O(n) instead of O(n²) by tracking size incrementally."""
+    # Compute initial size once
+    current_size = len(json.dumps(memory, ensure_ascii=False))
+    if current_size <= MEMORY_MAX_CHARS:
         return memory
+
     entries = _all_entries(memory)
     entries.sort(key=lambda t: t[2].get("updated", "0000-00-00"))
     dropped = []
-    for cat, key, _ in entries:
-        if len(json.dumps(memory, ensure_ascii=False)) <= MEMORY_MAX_CHARS:
+
+    for cat, key, entry in entries:
+        if current_size <= MEMORY_MAX_CHARS:
             break
+        # Estimate size of this entry by serializing just this key
+        entry_json = json.dumps({cat: {key: entry}}, ensure_ascii=False)
+        # Account for the overhead of the dict structure (approximately)
+        entry_size = len(entry_json) - 2  # subtract {}
         del memory[cat][key]
+        current_size -= entry_size
         dropped.append(f"{cat}/{key}")
         print(f"[Memory] 🗑️  Trimmed {cat}/{key}")
+
     if dropped and _trim_notifier:
         try:
             _trim_notifier(

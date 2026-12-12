@@ -131,6 +131,7 @@ class WakeWordDetector:
         self._running = False
         self._model = None
         self._ready = False
+        self._lock = threading.Lock()
 
     def start(self) -> bool:
         """Load the model and spawn the inference thread. Returns True on success.
@@ -153,12 +154,24 @@ class WakeWordDetector:
         return True
 
     def stop(self) -> None:
-        self._running = False
+        with self._lock:
+            if not self._running:
+                return
+            self._running = False
+            thread = self._thread
+
         # unblock the thread if it's waiting on the queue
         try:
             self._queue.put_nowait(None)
         except Exception:
             pass
+
+        # Wait for the thread to finish
+        if thread and thread.is_alive():
+            thread.join(timeout=2.0)
+            if thread.is_alive():
+                self._logger("Wake word: inference thread did not stop in time")
+
         self._model = None
         self._ready = False
 

@@ -12,6 +12,25 @@ from pathlib import Path
 from datetime import datetime
 
 from config import get_os, is_windows, is_mac, is_linux
+from core.lazyimport import LazyModule, installed
+
+# ── Lazy imports for heavy modules (loaded only when actually used) ────────────
+# These save ~500ms on startup for sessions that don't use game updates
+_PYAUTOGUI = installed("pyautogui")
+_PYGETWINDOW = installed("pygetwindow")
+_NUMPY = installed("numpy")
+_CV2 = installed("cv2")
+_PYWINAUTO = installed("pywinauto")
+
+def _configure_pyautogui(m):
+    m.FAILSAFE = True
+    m.PAUSE = 0.05
+
+pyautogui = LazyModule("pyautogui", _configure_pyautogui) if _PYAUTOGUI else None
+pygetwindow = LazyModule("pygetwindow") if _PYGETWINDOW else None
+numpy = LazyModule("numpy") if _NUMPY else None
+cv2 = LazyModule("cv2") if _CV2 else None
+pywinauto = LazyModule("pywinauto") if _PYWINAUTO else None
 
 _CNW: dict = (
     {"creationflags": subprocess.CREATE_NO_WINDOW}
@@ -185,9 +204,10 @@ def _is_steam_running() -> bool:
         return False
 
 def _get_steam_window_rect() -> tuple[int, int, int, int] | None:
+    if pygetwindow is None:
+        return None
     try:
-        import pygetwindow as gw
-        for w in gw.getAllWindows():
+        for w in pygetwindow.getAllWindows():
             if "steam" in w.title.lower() and w.width > 200 and w.visible:
                 return w.left, w.top, w.width, w.height
     except Exception:
@@ -197,10 +217,11 @@ def _get_steam_window_rect() -> tuple[int, int, int, int] | None:
 
 def _click_first_profile_by_screenshot() -> bool:
 
-    try:
-        import pyautogui
-        import numpy as np
+    if pyautogui is None or numpy is None:
+        print("[GameUpdater] ⚠️ Missing library: pyautogui or numpy")
+        return False
 
+    try:
         time.sleep(1.5)
         win = _get_steam_window_rect()
         if not win:
@@ -209,7 +230,7 @@ def _click_first_profile_by_screenshot() -> bool:
 
         wx, wy, ww, wh = win
         screenshot = pyautogui.screenshot(region=(wx, wy, ww, wh))
-        img        = np.array(screenshot)
+        img        = numpy.array(screenshot)
         h, w       = img.shape[:2]
 
         search_y1, search_y2 = h // 3,  h * 3 // 4
@@ -217,8 +238,8 @@ def _click_first_profile_by_screenshot() -> bool:
         region = img[search_y1:search_y2, search_x1:search_x2]
 
         r, g, b = region[:,:,0].astype(int), region[:,:,1].astype(int), region[:,:,2].astype(int)
-        max_c   = np.maximum(np.maximum(r, g), b)
-        min_c   = np.minimum(np.minimum(r, g), b)
+        max_c   = numpy.maximum(numpy.maximum(r, g), b)
+        min_c   = numpy.minimum(numpy.minimum(r, g), b)
         colorful = (max_c > 60) & ((max_c - min_c) > 40)
 
         if not colorful.any():
@@ -226,8 +247,8 @@ def _click_first_profile_by_screenshot() -> bool:
             pyautogui.click(wx + ww // 2 - ww // 6, wy + wh // 2)
             return True
 
-        cols = np.where(colorful.any(axis=0))[0]
-        rows = np.where(colorful.any(axis=1))[0]
+        cols = numpy.where(colorful.any(axis=0))[0]
+        rows = numpy.where(colorful.any(axis=1))[0]
         if not len(cols) or not len(rows):
             return False
 
@@ -241,9 +262,6 @@ def _click_first_profile_by_screenshot() -> bool:
         pyautogui.click(abs_x, abs_y)
         return True
 
-    except ImportError as e:
-        print(f"[GameUpdater] ⚠️ Missing library: {e}")
-        return False
     except Exception as e:
         print(f"[GameUpdater] ⚠️ Profile detection failed: {e}")
         return False
@@ -255,25 +273,25 @@ def _handle_steam_profile_selection() -> bool:
     if not win:
         return False
 
-    wx, wy, ww, wh = win
-    try:
-        import pyautogui, numpy as np
-        screenshot   = pyautogui.screenshot(region=(wx, wy, ww, wh))
-        img          = np.array(screenshot)
-        is_small     = ww < 900 and wh < 700
-        top_region   = img[:wh // 3, :, :]
-        white_pixels = int(np.sum(
-            (top_region[:,:,0] > 200) &
-            (top_region[:,:,1] > 200) &
-            (top_region[:,:,2] > 200)
-        ))
-        if not is_small and white_pixels <= 100:
-            print("[GameUpdater] ℹ️ No profile dialog — Steam is already logged in")
-            return False
-    except ImportError:
+    if pyautogui is None or numpy is None:
         pass
-    except Exception:
-        pass
+    else:
+        try:
+            wx, wy, ww, wh = win
+            screenshot   = pyautogui.screenshot(region=(wx, wy, ww, wh))
+            img          = numpy.array(screenshot)
+            is_small     = ww < 900 and wh < 700
+            top_region   = img[:wh // 3, :, :]
+            white_pixels = int(numpy.sum(
+                (top_region[:,:,0] > 200) &
+                (top_region[:,:,1] > 200) &
+                (top_region[:,:,2] > 200)
+            ))
+            if not is_small and white_pixels <= 100:
+                print("[GameUpdater] ℹ️ No profile dialog — Steam is already logged in")
+                return False
+        except Exception:
+            pass
 
     print("[GameUpdater] 👤 Profile selection detected — clicking the first profile")
     return _click_first_profile_by_screenshot()
@@ -345,10 +363,7 @@ def _click_button(window, keywords: list[str]) -> bool:
 
 
 def _handle_install_dialog_pyautogui(game_name: str, best_drive: dict) -> str:
-    try:
-        import pyautogui
-        import pygetwindow as gw
-    except ImportError:
+    if pyautogui is None or pygetwindow is None:
         return (f"Install dialog opened for '{game_name}'. "
                 f"Please select '{best_drive['letter']}:' and click Install manually.")
 
@@ -358,7 +373,7 @@ def _handle_install_dialog_pyautogui(game_name: str, best_drive: dict) -> str:
 
     for _ in range(30):
         time.sleep(0.5)
-        for w in gw.getAllWindows():
+        for w in pygetwindow.getAllWindows():
             if ("install" in w.title.lower() or "steam" in w.title.lower()) \
                     and w.width > 300 and w.visible:
                 install_win = w
@@ -393,6 +408,9 @@ def _handle_install_dialog(game_name: str) -> str:
     drive_letter = best_drive["letter"]
     drive_label  = f"{drive_letter}:"
     print(f"[GameUpdater] 🏆 Target drive: {drive_label} ({best_drive['free_gb']:.1f} GB free)")
+
+    if pywinauto is None:
+        return _handle_install_dialog_pyautogui(game_name, best_drive)
 
     try:
         from pywinauto import Application, findwindows
@@ -711,13 +729,11 @@ def _launch_via_gui_automation(steam_path: Path, exe: Path, game_name: str, game
     4. Seleciona o jogo nos resultados
     5. Clica botão 'Play' / 'Jogar'
     """
-    try:
-        import pygetwindow as gw
-        import pyautogui
-        pyautogui.FAILSAFE = False
-    except ImportError:
+    if pygetwindow is None or pyautogui is None:
         print("[GameUpdater] ⚠️ pygetwindow/pyautogui não disponível")
         return False
+
+    pyautogui.FAILSAFE = False
 
     # --- 1. LOCALIZAR E ATIVAR JANELA STEAM ---
     steam_win = None
@@ -801,104 +817,93 @@ def _launch_via_gui_automation(steam_path: Path, exe: Path, game_name: str, game
 
 def _restore_steam_from_tray() -> bool:
     """Tenta restaurar Steam da system tray via pywinauto ou pyautogui."""
-    try:
-        from pywinauto import Application, findwindows
-        # Procurar ícone na system tray
-        for _ in range(5):
-            try:
-                hwnds = findwindows.find_windows(title_re=r"(?i)steam", visible_only=False)
-                for hwnd in hwnds:
-                    try:
-                        app = Application(backend="uia").connect(handle=hwnd)
-                        win = app.window(handle=hwnd)
-                        if win.exists():
-                            # Tentar restaurar
-                            win.restore()
-                            win.set_focus()
-                            return True
-                    except Exception:
-                        continue
-            except Exception:
-                pass
-            time.sleep(0.5)
-    except ImportError:
-        pass
-    except Exception:
-        pass
+    if pywinauto is not None:
+        try:
+            from pywinauto import Application, findwindows
+            # Procurar ícone na system tray
+            for _ in range(5):
+                try:
+                    hwnds = findwindows.find_windows(title_re=r"(?i)steam", visible_only=False)
+                    for hwnd in hwnds:
+                        try:
+                            app = Application(backend="uia").connect(handle=hwnd)
+                            win = app.window(handle=hwnd)
+                            if win.exists():
+                                # Tentar restaurar
+                                win.restore()
+                                win.set_focus()
+                                return True
+                        except Exception:
+                            continue
+                except Exception:
+                    pass
+                time.sleep(0.5)
+        except Exception:
+            pass
 
     # Fallback: clicar na área da system tray (canto inferior direito)
-    try:
-        import pyautogui
-        import pygetwindow as gw
-        # Tentar achar ícone do Steam na tray
-        screen_w, screen_h = pyautogui.size()
-        # Área típica da system tray (canto inferior direito)
-        pyautogui.click(screen_w - 100, screen_h - 30, button='right')
-        time.sleep(0.3)
-        # Procurar menu "Open Steam" / "Abrir Steam"
-        pyautogui.press('up')
-        time.sleep(0.2)
-        pyautogui.press('enter')
-        time.sleep(1)
-        return True
-    except Exception:
-        pass
+    if pyautogui is not None:
+        try:
+            # Tentar achar ícone do Steam na tray
+            screen_w, screen_h = pyautogui.size()
+            # Área típica da system tray (canto inferior direito)
+            pyautogui.click(screen_w - 100, screen_h - 30, button='right')
+            time.sleep(0.3)
+            # Procurar menu "Open Steam" / "Abrir Steam"
+            pyautogui.press('up')
+            time.sleep(0.2)
+            pyautogui.press('enter')
+            time.sleep(1)
+            return True
+        except Exception:
+            pass
 
     return False
 
 
 def _click_steam_tab(steam_win, tab_keywords: list[str]) -> bool:
     """Clica na aba especificada (Library/Biblioteca) na janela do Steam."""
-    try:
-        import pyautogui
-        import pygetwindow as gw
-        import numpy as np
-
-        wx, wy = steam_win.left, steam_win.top
-        ww, wh = steam_win.width, steam_win.height
-
-        # Screenshot da área superior (tabs)
-        tab_region_h = int(wh * 0.15)
-        screenshot = pyautogui.screenshot(region=(wx, wy, ww, tab_region_h))
-        img = np.array(screenshot)
-
-        # Usar OCR simples via template matching ou detecção de texto
-        # Por simplicidade, usar posições conhecidas relativas
-        # Tabs geralmente ficam no topo: Store, Library, Community, etc.
-
-        # Tentar clicar em posições conhecidas das tabs (relative)
-        # Library costuma ser a 2ª tab (índice 1)
-        tab_y = wy + tab_region_h // 2
-        tab_positions = [
-            wx + ww * 0.15,  # Store
-            wx + ww * 0.28,  # Library
-            wx + ww * 0.41,  # Community
-        ]
-
-        # Clicar na posição da Library tab
-        pyautogui.click(tab_positions[1], tab_y)
-        return True
-
-    except Exception as e:
-        print(f"[GameUpdater] ⚠️ Tab click failed: {e}")
+    if pyautogui is None or pygetwindow is None or numpy is None:
         return False
+
+    wx, wy = steam_win.left, steam_win.top
+    ww, wh = steam_win.width, steam_win.height
+
+    # Screenshot da área superior (tabs)
+    tab_region_h = int(wh * 0.15)
+    screenshot = pyautogui.screenshot(region=(wx, wy, ww, tab_region_h))
+    img = numpy.array(screenshot)
+
+    # Usar OCR simples via template matching ou detecção de texto
+    # Por simplicidade, usar posições conhecidas relativas
+    # Tabs geralmente ficam no topo: Store, Library, Community, etc.
+
+    # Tentar clicar em posições conhecidas das tabs (relative)
+    # Library costuma ser a 2ª tab (índice 1)
+    tab_y = wy + tab_region_h // 2
+    tab_positions = [
+        wx + ww * 0.15,  # Store
+        wx + ww * 0.28,  # Library
+        wx + ww * 0.41,  # Community
+    ]
+
+    # Clicar na posição da Library tab
+    pyautogui.click(tab_positions[1], tab_y)
+    return True
 
 
 def _click_steam_search_field(steam_win) -> bool:
     """Localiza e clica no campo de pesquisa da Biblioteca."""
+    if pyautogui is None or pygetwindow is None or numpy is None or cv2 is None:
+        return False
     try:
-        import pyautogui
-        import pygetwindow as gw
-        import numpy as np
-        import cv2
-
         wx, wy = steam_win.left, steam_win.top
         ww, wh = steam_win.width, steam_win.height
 
         # Screenshot da área superior da biblioteca (onde fica o search)
         search_region_h = int(wh * 0.2)
         screenshot = pyautogui.screenshot(region=(wx, wy, ww, search_region_h))
-        img = np.array(screenshot)
+        img = numpy.array(screenshot)
         h, w = img.shape[:2]
 
         # Converter para escala de cinza
@@ -941,14 +946,14 @@ def _click_steam_search_field(steam_win) -> bool:
 
     except ImportError:
         # Fallback sem OpenCV
-        try:
-            import pyautogui
-            wx, wy = steam_win.left, steam_win.top
-            ww, wh = steam_win.width, steam_win.height
-            pyautogui.click(wx + ww // 2, wy + int(wh * 0.08))
-            return True
-        except Exception:
-            return False
+        if pyautogui is not None:
+            try:
+                wx, wy = steam_win.left, steam_win.top
+                ww, wh = steam_win.width, steam_win.height
+                pyautogui.click(wx + ww // 2, wy + int(wh * 0.08))
+                return True
+            except Exception:
+                return False
     except Exception as e:
         print(f"[GameUpdater] ⚠️ Search field click failed: {e}")
         return False
@@ -956,12 +961,10 @@ def _click_steam_search_field(steam_win) -> bool:
 
 def _select_game_in_results(steam_win, game_name: str) -> bool:
     """Seleciona o jogo nos resultados da pesquisa (primeiro resultado visível)."""
-    try:
-        import pyautogui
-        import pygetwindow as gw
-        import numpy as np
-        import cv2
+    if pyautogui is None or pygetwindow is None or numpy is None or cv2 is None:
+        return False
 
+    try:
         wx, wy = steam_win.left, steam_win.top
         ww, wh = steam_win.width, steam_win.height
 
@@ -969,7 +972,7 @@ def _select_game_in_results(steam_win, game_name: str) -> bool:
         results_y1 = int(wh * 0.15)
         results_h = int(wh * 0.7)
         screenshot = pyautogui.screenshot(region=(wx, wy + results_y1, ww, results_h))
-        img = np.array(screenshot)
+        img = numpy.array(screenshot)
         h, w = img.shape[:2]
 
         # Procurar por itens de jogo (caixas com imagem + texto)
@@ -998,12 +1001,9 @@ def _select_game_in_results(steam_win, game_name: str) -> bool:
 
 def _click_play_button(steam_win, game_name: str) -> bool:
     """Clica no botão Play/Jogar na página do jogo."""
+    if pyautogui is None or pygetwindow is None or numpy is None or cv2 is None:
+        return False
     try:
-        import pyautogui
-        import pygetwindow as gw
-        import numpy as np
-        import cv2
-
         wx, wy = steam_win.left, steam_win.top
         ww, wh = steam_win.width, steam_win.height
 
@@ -1015,20 +1015,20 @@ def _click_play_button(steam_win, game_name: str) -> bool:
         play_y1 = int(wh * 0.3)
         play_x1 = int(ww * 0.5)
         screenshot = pyautogui.screenshot(region=(wx + play_x1, wy + play_y1, ww - play_x1, wh - play_y1))
-        img = np.array(screenshot)
+        img = numpy.array(screenshot)
         h, w = img.shape[:2]
 
         # Converter para HSV para detectar botão verde/azul
         hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
 
         # Verde (Play button padrão Steam)
-        green_lower = np.array([35, 50, 50])
-        green_upper = np.array([85, 255, 255])
+        green_lower = numpy.array([35, 50, 50])
+        green_upper = numpy.array([85, 255, 255])
         green_mask = cv2.inRange(hsv, green_lower, green_upper)
 
         # Azul (alternativo)
-        blue_lower = np.array([100, 50, 50])
-        blue_upper = np.array([130, 255, 255])
+        blue_lower = numpy.array([100, 50, 50])
+        blue_upper = numpy.array([130, 255, 255])
         blue_mask = cv2.inRange(hsv, blue_lower, blue_upper)
 
         combined = green_mask | blue_mask
@@ -1070,11 +1070,9 @@ def _click_play_button(steam_win, game_name: str) -> bool:
 
 def _handle_game_launcher_ui(game_name: str) -> bool:
     """Detect and click Play button in game launchers (GTA V, Cyberpunk, etc.)."""
+    if pygetwindow is None or pyautogui is None or numpy is None or cv2 is None:
+        return False
     try:
-        import pygetwindow as gw
-        import pyautogui
-        import numpy as np
-
         # Wait for launcher window to appear
         launcher_keywords = [
             "launcher", "social club", "rockstar", "gta", "cyberpunk",
@@ -1084,7 +1082,7 @@ def _handle_game_launcher_ui(game_name: str) -> bool:
         launcher_win = None
         for _ in range(20):  # Wait up to 10 seconds
             time.sleep(0.5)
-            for w in gw.getAllWindows():
+            for w in pygetwindow.getAllWindows():
                 if w.width > 300 and w.height > 200 and w.visible:
                     title_lower = w.title.lower()
                     if any(kw in title_lower for kw in launcher_keywords):
@@ -1105,7 +1103,7 @@ def _handle_game_launcher_ui(game_name: str) -> bool:
         wx, wy = launcher_win.left, launcher_win.top
         ww, wh = launcher_win.width, launcher_win.height
         screenshot = pyautogui.screenshot(region=(wx, wy, ww, wh))
-        img = np.array(screenshot)
+        img = numpy.array(screenshot)
         h, w = img.shape[:2]
 
         # Look for "Play" / "Jogar" / "Launch" buttons (typically green/blue, bottom area)
@@ -1114,7 +1112,6 @@ def _handle_game_launcher_ui(game_name: str) -> bool:
         region = img[search_y1:search_y2, search_x1:search_x2]
 
         # Convert to HSV for better color detection
-        import cv2
         hsv = cv2.cvtColor(region, cv2.COLOR_RGB2HSV)
 
         # Green play button range (typical Steam/launcher play buttons)

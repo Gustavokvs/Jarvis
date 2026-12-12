@@ -90,22 +90,56 @@ def _compress_silence(
     return np.concatenate(out) if out else arr
 
 
-def _play_np(samples, sample_rate: int, volume: float = 1.0) -> None:
+def _play_np(samples, sample_rate: int, volume: float = 1.0, stop_event: Optional[threading.Event] = None) -> None:
     """Play float32 mono (or stereo) audio via sounddevice.
     Accepts numpy arrays or PyTorch tensors.
     Uses the configured output device from audio_devices.
+
+    Args:
+        samples: Audio samples to play
+        sample_rate: Sample rate in Hz
+        volume: Volume multiplier (0.0 to 1.0)
+        stop_event: Optional event to signal early stop (for interruption)
     """
     arr = _to_numpy(samples)
     if volume != 1.0:
         arr = np.clip(arr * volume, -1.0, 1.0)
     device = _get_output_device()
-    sd.play(arr, sample_rate, device=device)
-    sd.wait()
+
+    stream = sd.OutputStream(
+        samplerate=sample_rate,
+        channels=1 if arr.ndim == 1 else arr.shape[1],
+        dtype='float32',
+        device=device,
+        blocksize=1024
+    )
+
+    try:
+        stream.start()
+        # Write in chunks to allow interruption
+        chunk_size = sample_rate // 10  # 100ms chunks
+        written = 0
+        while written < len(arr):
+            if stop_event and stop_event.is_set():
+                break
+            chunk = arr[written:written + chunk_size]
+            if len(chunk) == 0:
+                break
+            stream.write(chunk)
+            written += len(chunk)
+    finally:
+        stream.stop()
+        stream.close()
 
 
-def _play_audio_bytes(audio_bytes: bytes, volume: float = 1.0) -> None:
+def _play_audio_bytes(audio_bytes: bytes, volume: float = 1.0, stop_event: Optional[threading.Event] = None) -> None:
     """Decode MP3/WAV/OGG bytes and play via sounddevice (uses miniaudio).
     Uses the configured output device from audio_devices.
+
+    Args:
+        audio_bytes: Encoded audio bytes
+        volume: Volume multiplier (0.0 to 1.0)
+        stop_event: Optional event to signal early stop (for interruption)
     """
     import miniaudio
     decoded = miniaudio.decode(
@@ -116,9 +150,8 @@ def _play_audio_bytes(audio_bytes: bytes, volume: float = 1.0) -> None:
     samples = np.array(decoded.samples, dtype=np.float32)
     if volume != 1.0:
         samples = np.clip(samples * volume, -1.0, 1.0)
-    device = _get_output_device()
-    sd.play(samples, decoded.sample_rate, device=device)
-    sd.wait()
+
+    _play_np(samples, decoded.sample_rate, volume=1.0, stop_event=stop_event)
 
 
 # ---------------------------------------------------------------------------
@@ -131,14 +164,14 @@ class EdgeTTSEngine:
     def __init__(self, voice: str = "en-US-GuyNeural"):
         self.voice = voice
 
-    def speak(self, text: str, volume: float = 1.0) -> None:
+    def speak(self, text: str, volume: float = 1.0, stop_event: Optional[threading.Event] = None) -> None:
         loop = asyncio.new_event_loop()
         try:
             audio_bytes = loop.run_until_complete(self._synth(text))
         finally:
             loop.close()
         if audio_bytes:
-            _play_audio_bytes(audio_bytes, volume=volume)
+            _play_audio_bytes(audio_bytes, volume=volume, stop_event=stop_event)
 
     async def _synth(self, text: str) -> bytes:
         import edge_tts
@@ -330,7 +363,7 @@ class KokoroTTSEngine:
         except Exception as e:
             print(f"[TTS] Kokoro warmup warning: {e}")
 
-    def speak(self, text: str, volume: float = 1.0) -> None:
+    def speak(self, text: str, volume: float = 1.0, stop_event: Optional[threading.Event] = None) -> None:
         with self._lock:
             if self._pipeline is None:
                 self._init()
@@ -347,6 +380,8 @@ class KokoroTTSEngine:
         def _synth():
             try:
                 for _, _, audio in self._pipeline(text, voice=self.voice, speed=self.speed):
+                    if stop_event and stop_event.is_set():
+                        break
                     if audio is not None:
                         arr = _to_numpy(audio)
                         arr = _compress_silence(arr)
@@ -362,10 +397,18 @@ class KokoroTTSEngine:
 
         # Player runs in this thread so sd.wait() doesn't block the synth thread.
         while True:
+            if stop_event and stop_event.is_set():
+                # Drain queue and exit
+                while True:
+                    try:
+                        audio_q.get_nowait()
+                    except _queue.Empty:
+                        break
+                break
             arr = audio_q.get()
             if arr is None:
                 break
-            _play_np(arr, 24000, volume=volume)
+            _play_np(arr, 24000, volume=volume, stop_event=stop_event)
 
         synth_thread.join()
 
@@ -380,7 +423,7 @@ class ElevenLabsTTSEngine:
         self.api_key  = api_key
         self.voice_id = voice_id
 
-    def speak(self, text: str, volume: float = 1.0) -> None:
+    def speak(self, text: str, volume: float = 1.0, stop_event: Optional[threading.Event] = None) -> None:
         import requests
         headers = {
             "xi-api-key":   self.api_key,
@@ -396,7 +439,7 @@ class ElevenLabsTTSEngine:
             json=payload, headers=headers, timeout=30,
         )
         resp.raise_for_status()
-        _play_audio_bytes(resp.content, volume=volume)
+        _play_audio_bytes(resp.content, volume=volume, stop_event=stop_event)
 
 
 # ---------------------------------------------------------------------------
@@ -416,6 +459,7 @@ class TTSPlayer:
         self._enable_voice_interrupt = enable_voice_interrupt
         self._interrupt_manager = None
         self._volume = 1.0  # 0.0 to 1.0
+        self._stop_event: Optional[threading.Event] = None
         if enable_voice_interrupt:
             try:
                 from core.voice_interrupt import get_interrupt_manager
@@ -442,6 +486,9 @@ class TTSPlayer:
         on_done:  Optional[Callable] = None,
     ) -> None:
         """Synthesise and play text. BLOCKING – call from a dedicated thread."""
+        # Create stop event for interruption support
+        self._stop_event = threading.Event()
+
         # Notify interruption system that TTS is starting
         if self._interrupt_manager:
             self._interrupt_manager.on_tts_start()
@@ -451,7 +498,7 @@ class TTSPlayer:
                 self._playing = True
             if on_start:
                 on_start()
-            self._engine.speak(text, volume=self._volume)
+            self._engine.speak(text, volume=self._volume, stop_event=self._stop_event)
         except Exception as e:
             print(f"[TTS] Error: {e}")
         finally:
@@ -462,8 +509,12 @@ class TTSPlayer:
                 self._interrupt_manager.on_tts_stop()
             if on_done:
                 on_done()
+            self._stop_event = None
 
     def stop(self) -> None:
+        """Stop current playback immediately."""
+        if self._stop_event:
+            self._stop_event.set()
         sd.stop()
         with self._lock:
             self._playing = False

@@ -113,6 +113,7 @@ class SpeechDetector:
         self._running = False
         self._shared_mic_mode = shared_mic_mode  # When True, feed() works even if not running
         self._use_vad = _VAD_AVAILABLE
+        self._lock = threading.Lock()  # For thread-safe state access
 
         # State
         self._speech_frames = 0
@@ -238,75 +239,78 @@ class SpeechDetector:
         """Process VAD result, manage recording state."""
         now = time.monotonic()
 
-        if is_speech:
-            self._speech_frames += 1
-            self._silence_frames = 0
-            if self._speech_start_time is None:
-                self._speech_start_time = now
+        with self._lock:
+            if is_speech:
+                self._speech_frames += 1
+                self._silence_frames = 0
+                if self._speech_start_time is None:
+                    self._speech_start_time = now
 
-            # Start recording after minimum speech duration
-            if (not self._recording and
-                self._speech_frames >= self._config.min_speech_frames and
-                self._speech_start_time and
-                (now - self._speech_start_time) * 1000 >= self._config.min_speech_duration_ms):
-                self._recording = True
-                self._recorded_frames = []
-                print("[VINT] [REC] Recording STARTED: speech_frames={}, duration_ms={:.0f}, min_frames={}, min_ms={}".format(
-                    self._speech_frames, (now - self._speech_start_time) * 1000,
-                    self._config.min_speech_frames, self._config.min_speech_duration_ms))
+                # Start recording after minimum speech duration
+                if (not self._recording and
+                    self._speech_frames >= self._config.min_speech_frames and
+                    self._speech_start_time and
+                    (now - self._speech_start_time) * 1000 >= self._config.min_speech_duration_ms):
+                    self._recording = True
+                    self._recorded_frames = []
+                    print("[VINT] [REC] Recording STARTED: speech_frames={}, duration_ms={:.0f}, min_frames={}, min_ms={}".format(
+                        self._speech_frames, (now - self._speech_start_time) * 1000,
+                        self._config.min_speech_frames, self._config.min_speech_duration_ms))
 
-            if self._recording:
-                self._recorded_frames.append(frame.copy())
+                if self._recording:
+                    self._recorded_frames.append(frame.copy())
 
-            # Check if recording duration reached
-            if self._recording:
-                recorded_duration = len(self._recorded_frames) * self._config.frame_duration_ms / 1000
-                if recorded_duration >= self._config.record_duration_s:
-                    print("[VINT] [REC] Max duration reached ({:.1f}s / {:.1f}s), finalizing".format(
-                        recorded_duration, self._config.record_duration_s))
-                    self._finalize_recording()
-                else:
-                    print("[VINT] [REC] Recording... {:.1f}s / {:.1f}s (frames={})".format(
-                        recorded_duration, self._config.record_duration_s, len(self._recorded_frames)))
+                # Check if recording duration reached
+                if self._recording:
+                    recorded_duration = len(self._recorded_frames) * self._config.frame_duration_ms / 1000
+                    if recorded_duration >= self._config.record_duration_s:
+                        print("[VINT] [REC] Max duration reached ({:.1f}s / {:.1f}s), finalizing".format(
+                            recorded_duration, self._config.record_duration_s))
+                        self._finalize_recording()
+                    else:
+                        print("[VINT] [REC] Recording... {:.1f}s / {:.1f}s (frames={})".format(
+                            recorded_duration, self._config.record_duration_s, len(self._recorded_frames)))
 
-        else:
-            self._silence_frames += 1
-            if self._recording:
-                self._recorded_frames.append(frame.copy())
-                # Stop recording after brief silence
-                if self._silence_frames >= 3:
-                    print("[VINT] [REC] Silence detected ({}/3 frames), finalizing".format(self._silence_frames))
-                    self._finalize_recording()
-            elif self._silence_frames >= self._config.max_silence_frames:
-                print("[VINT] [REC] Max silence frames reached ({}), resetting speech state".format(self._silence_frames))
-                self._speech_frames = 0
-                self._speech_start_time = None
+            else:
+                self._silence_frames += 1
+                if self._recording:
+                    self._recorded_frames.append(frame.copy())
+                    # Stop recording after brief silence
+                    if self._silence_frames >= 3:
+                        print("[VINT] [REC] Silence detected ({}/3 frames), finalizing".format(self._silence_frames))
+                        self._finalize_recording()
+                elif self._silence_frames >= self._config.max_silence_frames:
+                    print("[VINT] [REC] Max silence frames reached ({}), resetting speech state".format(self._silence_frames))
+                    self._speech_frames = 0
+                    self._speech_start_time = None
 
     def _finalize_recording(self):
         """Finalize recording and send to callback."""
-        if not self._recorded_frames:
+        with self._lock:
+            if not self._recorded_frames:
+                self._reset_recording()
+                return
+
+            # Concatenate frames
+            audio = np.concatenate(self._recorded_frames, axis=0)
+            duration = len(audio) / self._config.sample_rate
+            print("[VINT] [STT] Recorded {:.1f}s, sending for STT...".format(duration))
+
+            # Call callback with recorded audio (runs in audio thread, so dispatch)
+            try:
+                self._on_speech_segment(audio)
+            except Exception as e:
+                print("[VINT] [ERR] Callback error: {}".format(e))
+
             self._reset_recording()
-            return
-
-        # Concatenate frames
-        audio = np.concatenate(self._recorded_frames, axis=0)
-        duration = len(audio) / self._config.sample_rate
-        print("[VINT] [STT] Recorded {:.1f}s, sending for STT...".format(duration))
-
-        # Call callback with recorded audio (runs in audio thread, so dispatch)
-        try:
-            self._on_speech_segment(audio)
-        except Exception as e:
-            print("[VINT] [ERR] Callback error: {}".format(e))
-
-        self._reset_recording()
 
     def _reset_recording(self):
-        self._recording = False
-        self._recorded_frames = []
-        self._speech_frames = 0
-        self._silence_frames = 0
-        self._speech_start_time = None
+        with self._lock:
+            self._recording = False
+            self._recorded_frames = []
+            self._speech_frames = 0
+            self._silence_frames = 0
+            self._speech_start_time = None
 
     def feed(self, indata: np.ndarray) -> None:
         """
@@ -314,9 +318,8 @@ class SpeechDetector:
         This allows sharing the microphone stream instead of opening a separate one.
         Called from the audio thread - must be fast.
         """
-        # In shared mic mode, we accept audio even when not running our own stream
+        # Quick check without lock for hot path
         if not self._running and not self._shared_mic_mode:
-            print("[VINT] [DETECTOR] feed SKIPPED: not running={}, shared_mic_mode={}".format(not self._running, self._shared_mic_mode))
             return
 
         # Apply gain boost
@@ -326,8 +329,6 @@ class SpeechDetector:
         # Quick RMS check
         rms = np.sqrt(np.mean(indata.astype(np.float32) ** 2)) / 32768.0
         if rms < self._config.min_rms_threshold:
-            # [VINT] Debug: below RMS threshold
-            print("[VINT] [DETECTOR] feed: rms={:.4f} < threshold={:.4f}, skipping VAD".format(rms, self._config.min_rms_threshold))
             self._process_vad_result(False, indata)
             return
 
@@ -342,9 +343,6 @@ class SpeechDetector:
             # RMS-only mode: audio above threshold = speech
             is_speech = True
 
-        # [VINT] Debug: VAD result
-        print("[VINT] [DETECTOR] feed: rms={:.4f}, vad={}, is_speech={}, recording={}, speech_frames={}, silence_frames={}".format(
-            rms, 'on' if self._use_vad else 'off', is_speech, self._recording, self._speech_frames, self._silence_frames))
         self._process_vad_result(is_speech, indata)
 
 
@@ -391,6 +389,8 @@ class InterruptionManager:
         self._mic_device: Optional[int] = None
         self._processing = False  # Prevent concurrent STT runs
         self._shared_mic_mode = False  # When True, uses main mic callback feed instead of own stream
+        self._stt_threads: list[threading.Thread] = []  # Track STT threads for cleanup
+        self._stt_cancel_event = threading.Event()  # Signal STT thread to cancel
 
     def set_stt_engine(self, stt_engine) -> None:
         """Set the STT engine for phrase-based mode."""
@@ -418,6 +418,10 @@ class InterruptionManager:
                 return
             self._tts_playing = True
             self._interrupted = False  # Reset interruption flag
+            # Clear any stale STT threads
+            self._stt_threads = []
+            # Reset cancellation event for new STT runs
+            self._stt_cancel_event.clear()
 
         if self._config.mode == "phrase":
             self._start_phrase_mode()
@@ -442,20 +446,24 @@ class InterruptionManager:
 
         def on_speech_segment(audio: np.ndarray):
             """Called from audio thread when speech segment recorded."""
-            # Prevent concurrent STT processing
-            if self._processing:
-                print("[VINT] [MANAGER] on_speech_segment: already processing, skipping")
-                return
-            self._processing = True
+            # Prevent concurrent STT processing - use atomic check-and-set
+            with self._lock:
+                if self._processing:
+                    print("[VINT] [MANAGER] on_speech_segment: already processing, skipping")
+                    return
+                self._processing = True
             print("[VINT] [MANAGER] on_speech_segment: starting STT thread for {:.1f}s audio".format(len(audio) / self._config.sample_rate))
 
             # Run STT in background thread
-            threading.Thread(
+            stt_thread = threading.Thread(
                 target=self._process_speech_segment,
                 args=(audio,),
                 daemon=True,
                 name="VoiceInterrupt-STT"
-            ).start()
+            )
+            with self._lock:
+                self._stt_threads.append(stt_thread)
+            stt_thread.start()
 
         self._detector = SpeechDetector(self._config, on_speech_segment, shared_mic_mode=self._shared_mic_mode)
         print("[VINT] [MANAGER] SpeechDetector created, shared_mic_mode={}".format(self._shared_mic_mode))
@@ -479,14 +487,18 @@ class InterruptionManager:
     def feed(self, indata: np.ndarray) -> None:
         """Feed audio data from external source (e.g., main mic callback).
         Called from the audio thread - must be fast."""
-        if self._detector and self._tts_playing:
-            rms = float(np.sqrt(np.mean(indata.astype(np.float32) ** 2)) / 32768.0)
-            print("[VINT] [MANAGER] feed: tts_playing={}, detector_active={}, rms={:.4f}".format(
-                self._tts_playing, self._detector._running if self._detector else None, rms))
-            self._detector.feed(indata)
-        else:
-            print("[VINT] [MANAGER] feed SKIPPED: detector={}, tts_playing={}".format(
-                self._detector is not None, self._tts_playing))
+        # Quick check without lock for hot path
+        if not self._tts_playing or self._detector is None:
+            return
+
+        # Verify state with lock
+        with self._lock:
+            if not self._tts_playing or self._detector is None:
+                return
+            detector = self._detector
+
+        rms = float(np.sqrt(np.mean(indata.astype(np.float32) ** 2)) / 32768.0)
+        detector.feed(indata)
 
     def set_shared_mic_mode(self, enabled: bool) -> None:
         """Enable/disable shared microphone mode.
@@ -538,11 +550,20 @@ class InterruptionManager:
             transcript = transcript.strip()
             print("[VINT] [STT] Raw transcript: '{}'".format(transcript))
 
+            # Check if cancelled before processing result
+            if self._stt_cancel_event.is_set():
+                print("[VINT] [STT] Cancelled before phrase check, skipping")
+                return
+
             # Check for interruption phrase
             print("[VINT] [MATCH] Checking against {} phrases: {}".format(
                 len(self._phrase_matcher._phrases), self._phrase_matcher._phrases))
             matched = self._phrase_matcher.check(transcript)
             if matched:
+                # Double-check cancellation before triggering interrupt
+                if self._stt_cancel_event.is_set():
+                    print("[VINT] [STT] Cancelled after phrase match, not interrupting")
+                    return
                 print("[VINT] [MATCH] [OK] Phrase matched: '{}' -> INTERRUPTING!".format(matched))
                 self._trigger_interrupt()
             else:
@@ -560,7 +581,14 @@ class InterruptionManager:
             import traceback
             traceback.print_exc()
         finally:
-            self._processing = False
+            # Clean up thread tracking and reset processing flag
+            with self._lock:
+                self._processing = False
+                # Remove finished thread from tracking
+                current_thread = threading.current_thread()
+                self._stt_threads = [t for t in self._stt_threads if t.is_alive() or t is current_thread]
+                if current_thread in self._stt_threads:
+                    self._stt_threads.remove(current_thread)
 
     def _start_vad_mode(self) -> None:
         """Start legacy VAD-only mode (immediate interrupt on any speech)."""
@@ -601,6 +629,10 @@ class InterruptionManager:
                 print("[VINT] [MANAGER] on_tts_stop: already stopped, returning")
                 return
             self._tts_playing = False
+            # Signal cancellation to any running STT threads
+            self._stt_cancel_event.set()
+            # Copy threads to wait for them outside the lock
+            stt_threads = list(self._stt_threads)
 
         if self._detector:
             self._detector.stop()
@@ -609,12 +641,20 @@ class InterruptionManager:
         else:
             print("[VINT] [MANAGER] [STOP] No detector to stop")
 
+        # Wait for any running STT threads to complete (with timeout)
+        for t in stt_threads:
+            if t.is_alive():
+                t.join(timeout=2.0)
+                if t.is_alive():
+                    print("[VINT] [MANAGER] [WARN] STT thread did not finish in time")
+
     @property
     def is_active(self) -> bool:
         # In shared mic mode, detector._running is False but we still want to feed audio
-        if self._shared_mic_mode:
-            return self._tts_playing and self._detector is not None
-        return self._tts_playing and self._detector is not None and self._detector._running
+        with self._lock:
+            if self._shared_mic_mode:
+                return self._tts_playing and self._detector is not None
+            return self._tts_playing and self._detector is not None and self._detector._running
 
 
 # ─── TTS Provider Wrapper ───────────────────────────────────────────────────

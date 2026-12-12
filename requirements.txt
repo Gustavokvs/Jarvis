@@ -50,6 +50,8 @@ mss>=9,<11
 psutil>=5.9,<8
 send2trash                   # file_controller — recoverable deletes
 python-pptx                  # file_processor — presentation reading
+python-magic                 # smart_file_organizer — file type detection
+miniaudio                    # core/tts.py — audio playback for TTS
 
 # ── Remote dashboard (control from your phone) ────────────────────────────────
 fastapi>=0.110,<1
@@ -78,6 +80,7 @@ pycaw;      sys_platform == "win32"
 win10toast; sys_platform == "win32"
 pywin32;    sys_platform == "win32"
 wmi;        sys_platform == "win32"
+winsdk;     sys_platform == "win32"  # spotify_control — Windows media session
 # pywinauto drives the Windows accessibility tree. Three plugins read it:
 # screen_agent (to aim without a model call), the WhatsApp pair, and
 # game_updater (Steam's install dialog).
@@ -124,6 +127,14 @@ pynvml                       # system_monitor + the HUD's GPU meter (NVIDIA)
 #                                #   and fetched on demand; the assistant uses
 #                                #   the one matching whatever language it just
 #                                #   heard you speak.
+#
+# Additional local model dependencies (installed via providers panel):
+#   pip install edge-tts          # EdgeTTS engine (free Microsoft TTS)
+#   pip install kokoro            # Kokoro TTS engine (offline neural TTS)
+#   pip install torch             # Local LLM/STT models (PyTorch)
+#   pip install transformers      # Local LLM models (HuggingFace)
+#   pip install sentence-transformers  # Semantic memory embeddings
+#   pip install av                # PyAV for audio/video (ElevenLabs TTS)
 #
 # Left out of the install for the same reason as everything else in this
 # section: together they are several hundred megabytes, and a fresh clone that

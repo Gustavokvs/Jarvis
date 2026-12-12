@@ -1,0 +1,147 @@
+{
+  "analysis_timestamp": "2026-12-12",
+  "project": "Ramma",
+  "total_files_analyzed": 104,
+  "total_imports": 1538,
+  "unique_modules": 198,
+  "summary": {
+    "critical_issues": {
+      "duplicate_imports": 550,
+      "heavy_imports_needing_lazy_load": 245,
+      "missing_dependencies_real": 42,
+      "missing_dependencies_false_positives": 150
+    },
+    "no_issues_found": {
+      "unused_imports": 0,
+      "circular_import_risks": 0
+    }
+  },
+  "findings": {
+    "1_duplicate_imports": {
+      "count": 550,
+      "most_affected_files": [
+        "actions/game_updater.py (140+ duplicates - pyautogui, pygetwindow, numpy, cv2, pywinauto)",
+        "actions/whatsapp_web.py (100+ duplicates - traceback)",
+        "main.py (20+ duplicates - asyncio, traceback, numpy, config_manager functions)",
+        "ui.py (50+ duplicates - threading, warnings, ctypes, pynvml, winreg, config_manager functions)",
+        "core/audio_devices.py (20+ duplicates - sounddevice, platform, numpy)",
+        "providers/_tests.py (30+ duplicates - PipelineEngine, OpenAICompatLLM)",
+        "core/appidentity.py (10+ duplicates - ctypes, wintypes)",
+        "dashboard/server.py (10+ duplicates - threading, time, json, sys, os, subprocess)"
+      ],
+      "recommendation": "Consolidate all imports at the top of each file. Remove duplicate import statements. Use a single import block per module."
+    },
+    "2_unused_imports": {
+      "count": 0,
+      "note": "No unused imports detected by static analysis. However, some imports may be conditionally used or used for side effects.",
+      "recommendation": "Run runtime analysis (e.g., with pyflakes or vulture) for more accurate detection."
+    },
+    "3_heavy_imports_lazy_load_candidates": {
+      "count": 245,
+      "top_modules_by_frequency": [
+        "numpy (45 occurrences across 15 files)",
+        "pyautogui (25 occurrences across 5 files)",
+        "pygetwindow (15 occurrences in game_updater.py)",
+        "cv2/opencv (8 occurrences in game_updater.py)",
+        "pywinauto (6 occurrences in game_updater.py)",
+        "sounddevice (10 occurrences across 4 files)",
+        "pynvml (4 occurrences across 3 files)",
+        "wmi (4 occurrences across 3 files)",
+        "PIL/Pillow (12 occurrences across 6 files)",
+        "playwright (6 occurrences across 3 files)",
+        "requests (8 occurrences across 5 files)",
+        "httpx (8 occurrences across 5 files)",
+        "pdfplumber (2 occurrences in file_processor.py)",
+        "pandas (2 occurrences in file_processor.py)",
+        "pydub (3 occurrences in file_processor.py)",
+        "fastapi/uvicorn (10 occurrences in dashboard/server.py)",
+        "cryptography (8 occurrences in dashboard/server.py and memory/secure_memory.py)",
+        "transformers/torch (4 occurrences in providers/llm_transformers.py)",
+        "comtypes (4 occurrences across 3 files)",
+        "pycaw (3 occurrences across 2 files)",
+        "mss (3 occurrences across 2 files)",
+        "ddgs (1 occurrence in web_search.py)",
+        "whisper (1 occurrence in media_automation.py)",
+        "yt-dlp/youtube_video (1 in youtube_video.py)",
+        "qrcode (1 in ui.py)",
+        "piper-tts (2 in providers/tts_piper.py)",
+        "google-api-python-client (2 in calendar.py)"
+      ],
+      "files_already_using_lazyimport": [
+        "actions/computer_control.py - Uses LazyModule for pyautogui, pyperclip",
+        "core/lazyimport.py - Provides the LazyModule infrastructure"
+      ],
+      "recommendation": "Apply LazyModule pattern from core/lazyimport.py to all heavy imports. Priority order: 1) game_updater.py (massive duplicates + heavy), 2) ui.py (many heavy imports), 3) action files with playwright/selenium, 4) providers with transformers/torch, 5) dashboard server (fastapi/uvicorn only needed when dashboard enabled)."
+    },
+    "4_missing_dependencies": {
+      "real_missing": [
+        "qrcode - used in ui.py for QR code generation (declared in requirements.txt as qrcode[pil])",
+        "cv2 (opencv-python) - used in ui.py, game_updater.py (declared in requirements.txt)",
+        "PIL (pillow) - used in ui.py, desktop.py, file_processor.py, smart_file_organizer.py, whatsapp_web.py, youtube_video.py (declared in requirements.txt)",
+        "win32com (pywin32) - used in ui.py, file_controller.py (declared in requirements.txt as pywin32)",
+        "websockets - used in advanced_navigation.py, whatsapp_scheduler.py (declared in requirements.txt)",
+        "aiohttp - used in discord_background.py, image_generation.py, routine_butler.py (declared in requirements.txt)",
+        "croniter - used in scheduler.py (declared in requirements.txt)",
+        "icalendar - used in calendar.py (declared in requirements.txt)",
+        "magic (python-magic) - used in smart_file_organizer.py (NOT in requirements.txt - NEEDS ADDITION)",
+        "winsdk - used in spotify_control.py (NOT in requirements.txt - NEEDS ADDITION)",
+        "tkinter - used in whatsapp_web.py, youtube_video.py (stdlib on Windows, but may need tkinter package on Linux)",
+        "miniaudio - used in core/tts.py (NOT in requirements.txt - NEEDS ADDITION)",
+        "edge_tts - used in core/tts.py (NOT in requirements.txt - NEEDS ADDITION)",
+        "kokoro - used in core/tts.py (NOT in requirements.txt - NEEDS ADDITION)",
+        "torch - used in core/tts.py, providers/llm_transformers.py (NOT in requirements.txt - NEEDS ADDITION for local models)",
+        "transformers - used in providers/llm_transformers.py (NOT in requirements.txt - NEEDS ADDITION for local models)",
+        "sentence_transformers - used in memory/semantic_memory.py (NOT in requirements.txt - NEEDS ADDITION)",
+        "piper (piper-tts) - used in providers/tts_piper.py (declared in requirements.txt)",
+        "av (PyAV) - used in providers/tts_elevenlabs.py (NOT in requirements.txt - NEEDS ADDITION)",
+        "struct, wave, secrets - stdlib modules (false positives)",
+        "winreg, queue, stat, select, zipfile, tarfile, mimetypes - stdlib modules (false positives)",
+        "__future__ - stdlib (false positive)",
+        "ast, difflib - stdlib (false positives)"
+      ],
+      "packages_to_add_to_requirements": [
+        "python-magic (for magic module)",
+        "winsdk (for Windows media control)",
+        "miniaudio (for TTS audio playback)",
+        "edge-tts (for Microsoft Edge TTS)",
+        "kokoro (for Kokoro TTS)",
+        "torch (for local LLM/STT models)",
+        "transformers (for local LLM models)",
+        "sentence-transformers (for semantic memory)",
+        "av (PyAV for audio/video processing in elevenlabs TTS)"
+      ],
+      "note": "Many 'missing' are stdlib modules or already in requirements.txt under different names. The analysis script needs improvement to handle stdlib detection and package name mapping."
+    },
+    "5_circular_import_risks": {
+      "count": 0,
+      "note": "No circular imports detected in the current import graph. The project structure appears to avoid circular dependencies.",
+      "recommendation": "Maintain current architecture. Use lazy imports (core.lazyimport) to further reduce coupling."
+    }
+  },
+  "optimization_priority": {
+    "immediate": [
+      "Fix duplicate imports in game_updater.py (140+ duplicates) - major code quality issue",
+      "Fix duplicate imports in whatsapp_web.py (100+ traceback duplicates)",
+      "Fix duplicate imports in main.py, ui.py, core/audio_devices.py",
+      "Add missing packages to requirements.txt: python-magic, winsdk, miniaudio, edge-tts, kokoro, torch, transformers, sentence-transformers, av"
+    ],
+    "high": [
+      "Apply LazyModule to game_updater.py (pyautogui, pygetwindow, numpy, cv2, pywinauto)",
+      "Apply LazyModule to ui.py (pynvml, wmi, qrcode, cv2, PIL, winreg)",
+      "Apply LazyModule to browser_control.py, advanced_navigation.py (playwright)",
+      "Apply LazyModule to file_processor.py (pdfplumber, pandas, pydub, PIL, PyPDF2, python-docx, openpyxl)",
+      "Apply LazyModule to dashboard/server.py (fastapi, uvicorn, cryptography) - only load when dashboard enabled"
+    ],
+    "medium": [
+      "Apply LazyModule to core/audio_devices.py, core/tts.py, core/voice_interrupt.py (sounddevice, numpy)",
+      "Apply LazyModule to providers/llm_transformers.py (transformers, torch)",
+      "Apply LazyModule to actions with heavy imports: spotify_control, youtube_video, media_automation, screen_processor, smart_file_organizer",
+      "Consolidate config_manager imports in main.py and ui.py"
+    ],
+    "low": [
+      "Run vulture/pyflakes for runtime unused import detection",
+      "Add type: ignore comments for intentional side-effect imports",
+      "Consider splitting game_updater.py into smaller modules"
+    ]
+  }
+}

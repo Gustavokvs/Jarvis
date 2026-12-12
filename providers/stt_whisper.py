@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import time
 from importlib.util import find_spec
 from typing import Optional
@@ -90,6 +91,7 @@ class WhisperSTT:
         self.download_root = (cfg.get("download_root") or "").strip() or None
         self._model = None
         self._load_lock = asyncio.Lock()
+        self._lang_lock = threading.Lock()  # Protects detected_language
         # Set by each recognition: the language Whisper heard, as a code like
         # "tr". Empty until something has been said.
         self.detected_language = ""
@@ -200,18 +202,24 @@ class WhisperSTT:
         code = code.strip().lower()
         if not code:
             return
-        if not self.detected_language:
-            self.detected_language = code
-            return
-        if code == self.detected_language:
-            return
-        if confidence >= self._LANG_MIN_CONFIDENCE and len(text) >= self._LANG_MIN_CHARS:
-            print(f"[STT] language {self.detected_language} -> {code} "
-                  f"({confidence:.0%}, {len(text)} chars)")
-            self.detected_language = code
-            return
-        print(f"[STT] ignoring language guess {code} ({confidence:.0%}, "
-              f"{len(text)} chars) - keeping {self.detected_language}")
+        with self._lang_lock:
+            if not self.detected_language:
+                self.detected_language = code
+                return
+            if code == self.detected_language:
+                return
+            if confidence >= self._LANG_MIN_CONFIDENCE and len(text) >= self._LANG_MIN_CHARS:
+                print(f"[STT] language {self.detected_language} -> {code} "
+                      f"({confidence:.0%}, {len(text)} chars)")
+                self.detected_language = code
+                return
+            print(f"[STT] ignoring language guess {code} ({confidence:.0%}, "
+                  f"{len(text)} chars) - keeping {self.detected_language}")
+
+    def get_detected_language(self) -> str:
+        """Thread-safe getter for detected language."""
+        with self._lang_lock:
+            return self.detected_language
 
     # ── hosted ───────────────────────────────────────────────────────────────
     def _api_blocking(self, pcm: bytes, sample_rate: int) -> str:

@@ -10,6 +10,7 @@ import threading
 CACHE_FILE = os.path.join(tempfile.gettempdir(), "ramma_hotreload_cache.json")
 MINUTOS_LIMITE = 5
 MAX_MENSAGENS = 20  # Limita o tamanho do arquivo guardando apenas as falas recentes
+MAX_CACHE_SIZE_BYTES = 1024 * 1024  # 1 MB hard limit
 
 # Batch save: acumula mudanças e salva periodicamente
 _SAVE_LOCK = threading.Lock()
@@ -25,8 +26,15 @@ def _do_save(historico):
         return
     try:
         historico_recente = historico[-MAX_MENSAGENS:] if len(historico) > MAX_MENSAGENS else historico
+
+        # Enforce cache size limit - remove oldest entries if over limit
+        json_str = json.dumps(historico_recente, ensure_ascii=False, indent=2)
+        while len(json_str.encode('utf-8')) > MAX_CACHE_SIZE_BYTES and len(historico_recente) > 1:
+            historico_recente = historico_recente[1:]  # Remove oldest
+            json_str = json.dumps(historico_recente, ensure_ascii=False, indent=2)
+
         with open(CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump(historico_recente, f, ensure_ascii=False, indent=2)
+            f.write(json_str)
     except Exception as e:
         print(f"[Memória Cache] ❌ Erro ao salvar cache: {e}")
 
@@ -63,10 +71,20 @@ def carregar_estado():
     """Recupera o histórico e DESTRÓI o arquivo imediatamente (Consumo de Cache)."""
     if not os.path.exists(CACHE_FILE):
         return None
-        
+
+    # Check file size before reading to prevent loading huge files
+    try:
+        file_size = os.path.getsize(CACHE_FILE)
+        if file_size > MAX_CACHE_SIZE_BYTES:
+            print(f"[Memória Cache] ⚠️ Cache file too large ({file_size} bytes), removing")
+            os.remove(CACHE_FILE)
+            return None
+    except OSError:
+        pass
+
     idade_segundos = time.time() - os.path.getmtime(CACHE_FILE)
     historico = None
-    
+
     # 1. Lê o arquivo
     try:
         with open(CACHE_FILE, "r", encoding="utf-8") as f:
@@ -84,10 +102,10 @@ def carregar_estado():
     if idade_segundos > (MINUTOS_LIMITE * 60):
         print(f"[Memória Cache] 🧹 Conversa antiga expirou ({int(idade_segundos/60)} min). Começando do zero.")
         return None
-        
+
     if historico:
         tempo_seg = int(idade_segundos)
         print(f"[Memória Cache] 🧠 Retomando papo de {tempo_seg} segundos atrás! Arquivo temporário destruído.")
         return historico
-        
+
     return None

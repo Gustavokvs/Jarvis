@@ -21,6 +21,20 @@ warnings.filterwarnings("ignore", category=FutureWarning, module="pynvml")
 warnings.filterwarnings("ignore", category=FutureWarning, message=".*pynvml.*")
 
 import psutil
+from core.lazyimport import LazyModule, installed
+
+# ── Lazy imports for heavy modules (loaded only when actually used) ────────────
+_PYNVML = installed("pynvml")
+_WMI = installed("wmi")
+_QRCODE = installed("qrcode")
+_CV2 = installed("cv2")
+_PIL = installed("PIL")
+
+pynvml = LazyModule("pynvml") if _PYNVML else None
+wmi = LazyModule("wmi") if _WMI else None
+qrcode = LazyModule("qrcode") if _QRCODE else None
+cv2 = LazyModule("cv2") if _CV2 else None
+PIL = LazyModule("PIL") if _PIL else None
 
 if platform.system() == "Windows":
     _WIN_HIDE: dict = {"creationflags": subprocess.CREATE_NO_WINDOW}
@@ -243,8 +257,9 @@ def _nvml_gpu_windows() -> float:
             import warnings
             with warnings.catch_warnings():
                 warnings.filterwarnings("ignore", category=FutureWarning, module="pynvml")
-                import pynvml  # type: ignore
-            pynvml.nvmlInit()
+                if pynvml is None:
+                    return -1.0
+                pynvml.nvmlInit()
             h = pynvml.nvmlDeviceGetHandleByIndex(0)
             _nvml_ok = True
             return float(pynvml.nvmlDeviceGetUtilizationRates(h).gpu)
@@ -336,11 +351,12 @@ class _SysMetrics:
                     import warnings
                     with warnings.catch_warnings():
                         warnings.filterwarnings("ignore", category=FutureWarning, module="pynvml")
-                        import pynvml  # type: ignore
-                    pynvml.nvmlInit()
-                    self._pynvml    = pynvml
-                    self._pynvml_h  = pynvml.nvmlDeviceGetHandleByIndex(0)
-                    self._pynvml_ok = True
+                        if pynvml is None:
+                            raise ImportError("pynvml not available")
+                        pynvml.nvmlInit()
+                        self._pynvml    = pynvml
+                        self._pynvml_h  = pynvml.nvmlDeviceGetHandleByIndex(0)
+                        self._pynvml_ok = True
                 return float(self._pynvml.nvmlDeviceGetUtilizationRates(self._pynvml_h).gpu)  # type: ignore[attr-defined]
             except Exception:
                 self._pynvml_ok = False
@@ -393,7 +409,8 @@ class _SysMetrics:
         if _OS == "Windows" and self._wmi_ok is not False:
             try:
                 if self._wmi_conn is None:
-                    import wmi  # type: ignore
+                    if wmi is None:
+                        raise ImportError("wmi not available")
                     self._wmi_conn = wmi.WMI(namespace="root/wmi")
                 tz = self._wmi_conn.MSAcpi_ThermalZoneTemperature()
                 if tz:
@@ -4156,12 +4173,14 @@ class RemoteKeyOverlay(QWidget):
         if not url:
             self._qr_label.setText("—")
             return
+        if qrcode is None:
+            self._qr_label.setText("QR unavailable (qrcode not installed)")
+            return
         try:
-            import qrcode as _qrmod
             from io import BytesIO
-            qr = _qrmod.QRCode(
+            qr = qrcode.QRCode(
                 box_size=5, border=2,
-                error_correction=_qrmod.constants.ERROR_CORRECT_M,
+                error_correction=qrcode.constants.ERROR_CORRECT_M,
             )
             qr.add_data(url)
             qr.make(fit=True)
@@ -4630,8 +4649,9 @@ class MainWindow(QMainWindow):
         t.start()
 
     def _cam_loop(self) -> None:
+        if cv2 is None:
+            return
         try:
-            import cv2
             # Reuse camera index detected by screen_processor (cached in api_keys.json)
             cam_idx = 0
             try:
@@ -4824,13 +4844,9 @@ class MainWindow(QMainWindow):
         for crisp results at all sizes. Saves a multi-res .ico to out_path.
         Returns True on success.
         """
-        try:
-            import math
-            import PIL.Image
-            import PIL.ImageDraw
-            import PIL.ImageFilter
-        except ImportError:
+        if PIL is None:
             return False
+        import math
 
         CYAN   = (0, 212, 255)
         DIM    = (0, 100, 140)
@@ -4838,7 +4854,7 @@ class MainWindow(QMainWindow):
         GLOW   = (0, 160, 200)
         WHITE  = (220, 240, 255)
 
-        def _render(sz: int) -> PIL.Image.Image:
+        def _render(sz: int):
             S  = sz * 4                     # draw at 4× then downscale
             img = PIL.Image.new("RGBA", (S, S), (0, 0, 0, 0))
             d   = PIL.ImageDraw.Draw(img)
@@ -5111,30 +5127,29 @@ class MainWindow(QMainWindow):
                 )
 
                 # Optional: copy icon as .icns (skip silently if Pillow is missing)
-                try:
-                    import PIL.Image
-                    icns = res_dir / "AppIcon.icns"
-                    PIL.Image.open(ico_path).save(icns, format="ICNS")
-                    # Inject icon reference into plist
-                    plist = app / "Contents" / "Info.plist"
-                    txt = plist.read_text()
-                    plist.write_text(
-                        txt.replace(
-                            '</dict></plist>',
-                            '  <key>CFBundleIconFile</key>'
-                            '<string>AppIcon</string>\n</dict></plist>\n',
+                if PIL is not None:
+                    try:
+                        icns = res_dir / "AppIcon.icns"
+                        PIL.Image.open(ico_path).save(icns, format="ICNS")
+                        # Inject icon reference into plist
+                        plist = app / "Contents" / "Info.plist"
+                        txt = plist.read_text()
+                        plist.write_text(
+                            txt.replace(
+                                '</dict></plist>',
+                                '  <key>CFBundleIconFile</key>'
+                                '<string>AppIcon</string>\n</dict></plist>\n',
+                            )
                         )
-                    )
-                except Exception:
-                    pass  # icon is optional
+                    except Exception:
+                        pass  # icon is optional
 
             # ── Linux — .desktop file (Terminal=false, no console) ────────────
             else:
                 # Export .ico → .png for better desktop integration
                 png_path = ico_path.with_suffix(".png")
-                if not png_path.exists() and ico_path.exists():
+                if not png_path.exists() and ico_path.exists() and PIL is not None:
                     try:
-                        import PIL.Image
                         PIL.Image.open(ico_path).resize(
                             (256, 256), PIL.Image.LANCZOS
                         ).save(png_path, format="PNG")

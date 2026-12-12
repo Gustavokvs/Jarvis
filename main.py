@@ -39,10 +39,10 @@ for _stream in ("stdout", "stderr"):
 import asyncio
 import os
 import re
+import sys
 import threading
 import time
 import json
-import sys
 import traceback
 import unicodedata
 import importlib
@@ -75,7 +75,7 @@ from memory.memory_manager import (
 # (screen_process, close_camera, save_memory, manage_monitor, shutdown_jarvis,
 # system_status).
 from core import outcome
-from core.action_loader import strip_meta
+from core.action_loader import strip_meta, discover_actions
 from actions.screen_processor import _capture_camera, _capture_screen
 from actions.system_monitor import SystemMonitor, get_system_status
 from core.ram_optimizer import RAMOptimizerEngine
@@ -107,7 +107,6 @@ from core.plugin_loader import discover_plugins
 from core import undo as undo_stack
 from core import confirm as confirm_gate
 from core import audio_devices
-from core.action_loader import discover_actions
 from core.echo import EchoGuard
 from core.viseme import VisemeStream
 from core.confidence import assess_confidence, format_confidence_label, RiskLevel
@@ -119,6 +118,31 @@ from core.wake_word import (
     is_ready as wake_is_ready,
     install_and_download as wake_install,
 )
+
+# ── Shared STT for Voice Interrupt (VAD disabled for short phrases) ────────────
+# Defined once at module level to avoid duplicate class definitions
+try:
+    from providers.stt_whisper import WhisperSTT as _WhisperSTTBase
+    class WhisperSTTNoVAD(_WhisperSTTBase):
+        """Whisper STT with VAD filter disabled for reliable short-phrase detection."""
+        def _transcribe_blocking(self, samples):
+            segments, info = self._model.transcribe(
+                samples,
+                language=self.language or None,
+                beam_size=1,
+                vad_filter=False,  # Critical: VAD filters out short phrases
+                condition_on_previous_text=False,
+            )
+            text = " ".join(s.text.strip() for s in segments).strip()
+            self._accept_language(
+                str(getattr(info, "language", "") or ""),
+                float(getattr(info, "language_probability", 0.0) or 0.0),
+                text,
+            )
+            return text
+except Exception:
+    # Fallback if provider not available
+    WhisperSTTNoVAD = None
 
 # ── Circuit Breaker for background tasks ──────────────────────────────────────
 class CircuitBreaker:
@@ -824,14 +848,15 @@ class JarvisLive:
         self.out_queue: Optional[asyncio.Queue] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._is_speaking: bool = False
-        self._speaking_lock = threading.Lock()
+        self._interrupted: bool = False
+        self._awake: bool = True
+        self._state_lock = threading.Lock()  # Protects _awake, _is_speaking, _interrupted
         self._phone_active: bool = False  # True while phone mic is streaming; pauses PC mic
         self._pending_vision: Optional[tuple[bytes, str, str, str]] = None
         self._vision_cam_active: bool = False
         self._vision_close_pending: bool = False
         self._vision_last_time: float = 0.0
         self._vision_busy: bool = False
-        self._interrupted: bool = False
         self._engine_caps: Optional[dict[str, Any]] = None
         self._engine: Optional[Any] = None
         self._rx_deadline: Optional[float] = None
@@ -862,12 +887,51 @@ class JarvisLive:
         self._action_registry: Any = None
         self._plugin_registry: Any = None
         self._wake_enabled: bool = False
-        self._awake: bool = True
         self._wake_detector: Optional[Any] = None
         self._wake_sleep_timeout: float = 120.0
         self._play_stream: Optional[Any] = None  # Track audio output stream to prevent duplicates
         self._tts_volume: float = 1.0  # 0.0 to 1.0, persisted TTS volume (set via mudar_volume)
         self._conn_backoff: int = 3  # Reconnection backoff (seconds)
+
+    # ── Thread-safe state accessors ────────────────────────────────────────────
+    def _get_awake(self) -> bool:
+        with self._state_lock:
+            return self._awake
+
+    def _set_awake(self, value: bool) -> None:
+        with self._state_lock:
+            self._awake = value
+
+    def _get_is_speaking(self) -> bool:
+        with self._state_lock:
+            return self._is_speaking
+
+    def _set_is_speaking(self, value: bool) -> None:
+        with self._state_lock:
+            self._is_speaking = value
+
+    def _get_interrupted(self) -> bool:
+        with self._state_lock:
+            return self._interrupted
+
+    def _set_interrupted(self, value: bool) -> None:
+        with self._state_lock:
+            self._interrupted = value
+
+    def _get_state(self) -> tuple[bool, bool, bool]:
+        """Atomically get all three state flags."""
+        with self._state_lock:
+            return self._awake, self._is_speaking, self._interrupted
+
+    def _set_state_atomic(self, awake: Optional[bool] = None, speaking: Optional[bool] = None, interrupted: Optional[bool] = None) -> None:
+        """Atomically set multiple state flags."""
+        with self._state_lock:
+            if awake is not None:
+                self._awake = awake
+            if speaking is not None:
+                self._is_speaking = speaking
+            if interrupted is not None:
+                self._interrupted = interrupted
 
         # ── Speech coordination ─────────────────────────────────────────────────
         # Prevents multiple simultaneous voices by serializing speech requests.
@@ -930,7 +994,7 @@ class JarvisLive:
         # _awake gates the mic (see _listen_audio) and the background speakers.
         # It is True whenever wake word is OFF, so default behaviour is unchanged.
         self._wake_enabled = get_wake_word_enabled()
-        self._awake = not self._wake_enabled
+        self._set_awake(not self._wake_enabled)
         self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
         # Start wake detector immediately if enabled (so it's ready when mic starts)
         if self._wake_enabled:
@@ -938,7 +1002,7 @@ class JarvisLive:
                 # Detector failed to start (model missing, etc.) — stay awake and warn
                 self._wake_enabled = False
                 save_wake_word_enabled(False)
-                self._awake = True
+                self._set_awake(True)
                 print("[Wake] Detector failed to start — wake word disabled, staying awake")
                 self.ui.write_log("SYS: Wake word unavailable (model missing?) — staying awake. Enable it in settings after downloading the model.")
 
@@ -950,13 +1014,10 @@ class JarvisLive:
         self._cpu_executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=2, thread_name_prefix="ramma-cpu"
         )
-        # I/O-bound: file ops, network, clipboard (more workers)
+        # I/O-bound: file ops, network, clipboard, tool execution (more workers)
+        # Tool execution uses this executor with semaphores for concurrency control
         self._io_executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=8, thread_name_prefix="ramma-io"
-        )
-        # Tool execution: actions/plugins (controlled concurrency)
-        self._tool_executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=8, thread_name_prefix="ramma-tool"
         )
         # Semaphore to limit concurrent tool executions (prevents thread pool exhaustion)
         # Increased from 3 to 6 for better multitasking
@@ -969,6 +1030,10 @@ class JarvisLive:
             "save_memory", "recall_memory", "undo", "system_status",
             "close_camera", "manage_monitor"
         }
+
+        # ── Pre-allocated audio buffers (reused in callbacks to avoid GC pressure) ────
+        self._mic_boosted_buffer = np.zeros(CHUNK_SIZE, dtype=np.int16)
+        self._mic_float_buffer = np.zeros(CHUNK_SIZE, dtype=np.float32)
 
         # ── Voice Interruption System ─────────────────────────────────────────
         # Allows user to interrupt assistant speech by saying "Ramma, para de falar"
@@ -1045,25 +1110,11 @@ class JarvisLive:
 
             def _init_interrupt_stt():
                 try:
-                    from providers.stt_whisper import WhisperSTT
-                    class WhisperSTTNoVAD(WhisperSTT):
-                        def _transcribe_blocking(self, samples):
-                            segments, info = self._model.transcribe(
-                                samples,
-                                language=self.language or None,
-                                beam_size=1,
-                                vad_filter=False,  # Critical: VAD filters out short phrases
-                                condition_on_previous_text=False,
-                            )
-                            text = " ".join(s.text.strip() for s in segments).strip()
-                            self._accept_language(
-                                str(getattr(info, "language", "") or ""),
-                                float(getattr(info, "language_probability", 0.0) or 0.0),
-                                text,
-                            )
-                            return text
-
-                    self._interrupt_stt = WhisperSTTNoVAD({"model": "base", "backend": "local", "device": "cpu"})
+                    if WhisperSTTNoVAD is not None:
+                        self._interrupt_stt = WhisperSTTNoVAD({"model": "base", "backend": "local", "device": "cpu"})
+                    else:
+                        from providers.stt_whisper import WhisperSTT
+                        self._interrupt_stt = WhisperSTT({"model": "base", "backend": "local", "device": "cpu"})
                     # Warm up synchronously (load model + one dummy transcription)
                     print("[VoiceInterrupt] Warming up Whisper STT...")
                     # Ensure model is loaded (_load_blocking returns (model, time))
@@ -1106,7 +1157,7 @@ class JarvisLive:
         # A loaded, running detector is definitively ready; otherwise fall back
         # to the cheap on-disk model-file check (no Model construction).
         ready = bool(self._wake_detector and self._wake_detector.ready) or wake_is_ready()
-        return {"enabled": self._wake_enabled, "awake": self._awake, "ready": ready}
+        return {"enabled": self._wake_enabled, "awake": self._get_awake(), "ready": ready}
 
     def _ensure_wake_detector(self) -> bool:
         """Load the detector once (model loads on first start). Idempotent."""
@@ -1125,7 +1176,7 @@ class JarvisLive:
         self.wake(reason="wake word")
 
     def wake(self, reason: str = "wake word") -> None:
-        if self._awake:
+        if self._get_awake():
             return
         # Stop wake word detector when waking up (not needed while awake)
         if self._wake_detector:
@@ -1134,16 +1185,16 @@ class JarvisLive:
                 print("[Wake] Detector stopped (awake)")
             except Exception as e:
                 print(f"[Wake] Error stopping detector: {e}")
-        self._awake = True
+        self._set_awake(True)
         self._last_user_speech = time.monotonic()  # start the auto-sleep clock now
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
         self.ui.write_log(f"SYS: Awake — {reason}.")
 
     def sleep(self, reason: str = "timeout") -> None:
-        if not self._awake:
+        if not self._get_awake():
             return
-        self._awake = False
+        self._set_awake(False)
         self.set_speaking(False)
         self.ui.set_state("SLEEPING")
         # (Re)start wake word detector when sleeping (if wake word mode is enabled)
@@ -1168,10 +1219,10 @@ class JarvisLive:
 
             # Throttle when not in foreground: check every 30s instead of 5s
             await asyncio.sleep(5 if self._foreground else 30)
-            if not self._wake_enabled or not self._awake:
+            if not self._wake_enabled or not self._get_awake():
                 continue
-            # Lock-free read (small race acceptable)
-            speaking = self._is_speaking
+            # Thread-safe read
+            speaking = self._get_is_speaking()
             if speaking:
                 continue
             if (time.monotonic() - self._last_user_speech) > self._wake_sleep_timeout:
@@ -1398,24 +1449,11 @@ class JarvisLive:
                 else:
                     # Fallback: create new WhisperSTTNoVAD (will be slow first time)
                     print("[VINT] [STT] [WARN] No pre-warmed STT available, creating new one...")
-                    from providers.stt_whisper import WhisperSTT
-                    class WhisperSTTNoVAD(WhisperSTT):
-                        def _transcribe_blocking(self, samples):
-                            segments, info = self._model.transcribe(
-                                samples,
-                                language=self.language or None,
-                                beam_size=1,
-                                vad_filter=False,  # Critical: VAD filters out short phrases
-                                condition_on_previous_text=False,
-                            )
-                            text = " ".join(s.text.strip() for s in segments).strip()
-                            self._accept_language(
-                                str(getattr(info, "language", "") or ""),
-                                float(getattr(info, "language_probability", 0.0) or 0.0),
-                                text,
-                            )
-                            return text
-                    stt = WhisperSTTNoVAD({"model": "base", "backend": "local", "device": "cpu"})
+                    if WhisperSTTNoVAD is not None:
+                        stt = WhisperSTTNoVAD({"model": "base", "backend": "local", "device": "cpu"})
+                    else:
+                        from providers.stt_whisper import WhisperSTT
+                        stt = WhisperSTT({"model": "base", "backend": "local", "device": "cpu"})
                     self._interrupt_manager.set_stt_engine(stt)
             except Exception as e:
                 print("[VINT] [STT] [ERR] Could not set STT engine: {}".format(e))
@@ -1457,7 +1495,6 @@ class JarvisLive:
                 print("[VoiceInterrupt] Shutdown complete")
             except Exception as e:
                 print(f"[VoiceInterrupt] Shutdown error: {e}")
-        self._tool_executor.shutdown(wait=True)
         self._io_executor.shutdown(wait=True)
         self._cpu_executor.shutdown(wait=True)
         print("[JARVIS] Executors shut down.")
@@ -1518,8 +1555,7 @@ class JarvisLive:
         return time.monotonic() < self._tail_until
 
     def set_speaking(self, value: bool):
-        with self._speaking_lock:
-            self._is_speaking = value
+        self._set_is_speaking(value)
         if value:
             self._tail_until = 0.0
         else:
@@ -1571,8 +1607,8 @@ class JarvisLive:
         if held:
             # Holding the key is also a way to wake it, so push-to-talk works
             # without having to say the wake word first.
-            if self._wake_enabled and not self._awake:
-                self._awake = True
+            if self._wake_enabled and not self._get_awake():
+                self._set_awake(True)
                 self._last_user_speech = time.monotonic()
         # Releasing the key ends the turn. On Live the server works that out from
         # the audio; a local pipeline has no server, so the release IS the
@@ -1606,7 +1642,7 @@ class JarvisLive:
 
     def interrupt(self) -> None:
         """Stop JARVIS mid-speech: drain queued audio and open mic immediately."""
-        self._interrupted = True
+        self._set_interrupted(True)
         q = self.audio_in_queue
         if q:
             drained = 0
@@ -2061,7 +2097,7 @@ class JarvisLive:
                 # Fast path for sub-100ms tools: bypass semaphore entirely
                 if name in self._fast_tools:
                     r = await loop.run_in_executor(
-                        self._tool_executor, lambda: self._action_registry.run(name, args, _ctx)
+                        self._io_executor, lambda: self._action_registry.run(name, args, _ctx)
                     )
                     result = r or "Done."
 
@@ -2072,7 +2108,7 @@ class JarvisLive:
                     async def _run_io_action():
                         async with self._io_tool_semaphore:
                             return await loop.run_in_executor(
-                                self._tool_executor, lambda: self._action_registry.run(name, args, _ctx)
+                                self._io_executor, lambda: self._action_registry.run(name, args, _ctx)
                             )
                     r = await _run_io_action()
                     result = r or "Done."
@@ -2082,7 +2118,7 @@ class JarvisLive:
                     async def _run_action():
                         async with self._tool_semaphore:
                             return await loop.run_in_executor(
-                                self._tool_executor, lambda: self._action_registry.run(name, args, _ctx)
+                                self._io_executor, lambda: self._action_registry.run(name, args, _ctx)
                             )
                     r = await _run_action()
                     result = r or "Done."
@@ -2130,7 +2166,7 @@ class JarvisLive:
                     # Fast path for fast plugins
                     if name in self._fast_tools:
                         r = await loop.run_in_executor(
-                            self._tool_executor,
+                            self._io_executor,
                             lambda: self._plugin_registry.run(
                                 name, args, player=self.ui, session_memory=None
                             ),
@@ -2141,7 +2177,7 @@ class JarvisLive:
                         async def _run_io_plugin():
                             async with self._io_tool_semaphore:
                                 return await loop.run_in_executor(
-                                    self._tool_executor,
+                                    self._io_executor,
                                     lambda: self._plugin_registry.run(
                                         name, args, player=self.ui, session_memory=None
                                     ),
@@ -2153,7 +2189,7 @@ class JarvisLive:
                         async def _run_plugin():
                             async with self._tool_semaphore:
                                 return await loop.run_in_executor(
-                                    self._tool_executor,
+                                    self._io_executor,
                                     lambda: self._plugin_registry.run(
                                         name, args, player=self.ui, session_memory=None
                                     ),
@@ -2243,9 +2279,14 @@ class JarvisLive:
                 # Feed voice interrupt detector (shared mic mode) with BOOSTED audio
                 if self._interrupt_manager and self._interrupt_manager.is_active:
                     try:
-                        boosted = np.clip(indata * MIC_GAIN, -32768, 32767).astype(np.int16)
+                        # Reuse pre-allocated buffers to avoid GC pressure
+                        boosted = self._mic_boosted_buffer
+                        float_buf = self._mic_float_buffer
+                        np.multiply(indata, MIC_GAIN, out=float_buf)
+                        np.clip(float_buf, -32768, 32767, out=float_buf)
+                        boosted[:] = float_buf.astype(np.int16)
                         # [VINT] Debug: feeding interrupt detector
-                        rms = float(np.sqrt(np.mean(boosted.astype(np.float32) ** 2)) / 32768.0)
+                        rms = float(np.sqrt(np.mean(float_buf ** 2)) / 32768.0)
                         print("[VINT] [MIC] feed: speaking=True, active=True, rms={:.4f}, tts_playing={}, det_running={}, shared_mic={}".format(
                             rms,
                             self._interrupt_manager._tts_playing,
@@ -2267,7 +2308,9 @@ class JarvisLive:
                 return
 
             # [VINT] Debug: mic active, not speaking, streaming to Live
-            rms = float(np.sqrt(np.mean(indata.astype(np.float32) ** 2)) / 32768.0)
+            float_buf = self._mic_float_buffer
+            np.square(indata, out=float_buf, dtype=np.float32)
+            rms = float(np.sqrt(np.mean(float_buf)) / 32768.0)
             print("[VINT] [MIC] stream to Live: speaking=False, rms={:.4f}".format(rms))
 
             # ── Echo tail ────────────────────────────────────────────────────
@@ -2292,8 +2335,12 @@ class JarvisLive:
 
             # ── Stream to Live (all checks passed) ───────────────────────────
             if not self.ui.muted and not self._phone_active:
-                # Aplica ganho de microfone (software boost)
-                boosted = np.clip(indata * MIC_GAIN, -32768, 32767).astype(np.int16)
+                # Aplica ganho de microfone (software boost) - reuse pre-allocated buffer
+                boosted = self._mic_boosted_buffer
+                float_buf = self._mic_float_buffer
+                np.multiply(indata, MIC_GAIN, out=float_buf)
+                np.clip(float_buf, -32768, 32767, out=float_buf)
+                boosted[:] = float_buf.astype(np.int16)
                 data = boosted.tobytes()
                 loop.call_soon_threadsafe(
                     out_queue.put_nowait, {"data": data, "mime_type": "audio/pcm"}
@@ -2426,7 +2473,9 @@ class JarvisLive:
                             self._resume_handle = _sru.new_handle
 
                     if response.data:
-                        if self._interrupted or not self._awake:
+                        interrupted = self._get_interrupted()
+                        awake = self._get_awake()
+                        if interrupted or not awake:
                             pass  # discard: interrupted or sleeping
                         else:
                             if self._turn_done_event and self._turn_done_event.is_set():
@@ -2465,8 +2514,8 @@ class JarvisLive:
                             if hasattr(self, '_live_voice_interrupt_started'):
                                 delattr(self, '_live_voice_interrupt_started')
 
-                            if self._interrupted:
-                                self._interrupted = False
+                            if self._get_interrupted():
+                                self._set_interrupted(False)
                                 in_buf = []
                                 out_buf = []
                                 self._visemes.reset()
@@ -2699,7 +2748,7 @@ class JarvisLive:
             try:
                 while True:
                     # Check if interrupted - break inner loop to let outer loop recreate stream for next turn
-                    if self._interrupted:
+                    if self._get_interrupted():
                         print("[JARVIS] [AUDIO] Interrupted detected, breaking inner loop")
                         break
 
@@ -2773,7 +2822,11 @@ class JarvisLive:
 
                     # Apply TTS volume (persisted setting from mudar_volume)
                     if self._tts_volume != 1.0:
-                        pcm_arr = np.frombuffer(bytes(batch), dtype=np.int16)
+                        # Reuse pcm from visualization block above to avoid redundant conversion
+                        if 'pcm' in locals():
+                            pcm_arr = pcm
+                        else:
+                            pcm_arr = np.frombuffer(bytes(batch), dtype=np.int16)
                         pcm_arr = np.clip(pcm_arr * self._tts_volume, -32768, 32767).astype(np.int16)
                         batch = pcm_arr.tobytes()
 
@@ -3000,42 +3053,6 @@ class JarvisLive:
 
     # ── System monitor ──────────────────────────────────────────────────────────
 
-    async def _run_system_monitor(self) -> None:
-        """Background task: voice alerts when metrics exceed thresholds."""
-        while True:
-            # Circuit breaker check
-            if not self._cb_system_monitor.can_execute():
-                await asyncio.sleep(60)
-                continue
-
-            # Throttle when not in foreground: check every 2 min instead of 30s
-            sleep_interval = 30 if self._foreground else 120
-            await asyncio.sleep(sleep_interval)
-            # Skip alerts when not in foreground
-            if not self._foreground:
-                continue
-            try:
-                alert = await asyncio.to_thread(self._sys_monitor.check)
-                self._cb_system_monitor.record_success()
-            except Exception as e:
-                self._cb_system_monitor.record_failure()
-                print(f"[Monitor] [WARN] Check failed: {e}")
-                continue
-
-            if not alert or not self.session or not self._awake:
-                continue
-            # Don't interrupt an active conversation (lock-free read, small race acceptable)
-            speaking = self._is_speaking
-            if speaking or (time.monotonic() - self._last_user_speech) < 10:
-                continue
-            try:
-                await self.session.send_client_content(
-                    turns={"role": "user", "parts": [{"text": alert}]},
-                    turn_complete=True,
-                )
-            except Exception as e:
-                print(f"[Monitor] [WARN] Could not send alert: {e}")
-
     async def _run_ram_optimizer(self) -> None:
         """Background task: periodically optimize RAM and trim heap usage.
         Conservative: Windows manages memory well; EmptyWorkingSet forces page faults.
@@ -3097,52 +3114,6 @@ class JarvisLive:
                 self._cb_ram_optimizer.record_failure()
                 print(f"[RAM Optimizer] [WARN] {e}")
 
-    # ── Background monitor ──────────────────────────────────────────────────────
-
-    async def _run_background_monitor(self) -> None:
-        """Check user-configured topics once per day; speak alerts when new headlines appear."""
-        await asyncio.sleep(300)  # wait 5 min after startup before first check
-        while True:
-            # Circuit breaker check
-            if not self._cb_background_monitor.can_execute():
-                await asyncio.sleep(300)
-                continue
-
-            # Throttle when not in foreground: check every 2 hours instead of 30 min
-            if not self._foreground:
-                await asyncio.sleep(7200)
-                continue
-            if self.session and self._awake:
-                # Don't interrupt if user spoke recently or JARVIS is mid-sentence (lock-free read)
-                speaking = self._is_speaking
-                recent_speech = (time.monotonic() - self._last_user_speech) < 30
-                if not speaking and not recent_speech:
-                    try:
-                        loop = asyncio.get_event_loop()
-                        alerts = await loop.run_in_executor(self._io_executor, monitor_check_all)
-                        memory = await loop.run_in_executor(self._io_executor, load_memory)
-                        lang_e = memory.get("identity", {}).get("language", {})
-                        lang = (
-                            lang_e.get("value", "") if isinstance(lang_e, dict) else str(lang_e)
-                        ).strip() or "English"
-                        for alert in alerts:
-                            msg = (
-                                f"{alert}\n\n"
-                                f"Inform the user about this development naturally in {lang}. "
-                                "One brief sentence only."
-                            )
-                            await self.session.send_client_content(
-                                turns={"role": "user", "parts": [{"text": msg}]},
-                                turn_complete=True,
-                            )
-                            print("[JARVIS] Monitor alert sent.")
-                            await asyncio.sleep(6)  # gap between consecutive alerts
-                        self._cb_background_monitor.record_success()
-                    except Exception as e:
-                        self._cb_background_monitor.record_failure()
-                        print(f"[Monitor] [WARN] Background check error: {e}")
-            await asyncio.sleep(1800)  # check every 30 minutes
-
     # ── Proactive mode ──────────────────────────────────────────────────────────
 
     # ── Speech coordination worker ────────────────────────────────────────────────
@@ -3184,7 +3155,7 @@ class JarvisLive:
         Queue a speech request from a background monitor.
         Returns True if queued, False if rejected (e.g., not awake, no session).
         """
-        if not self.session or not self._awake:
+        if not self.session or not self._get_awake():
             return False
         done_event = asyncio.Event()
         await self._speech_queue.put((text, done_event))
@@ -3213,7 +3184,7 @@ class JarvisLive:
                 print(f"[Monitor] [WARN] Check failed: {e}")
                 continue
 
-            if not alert or not self.session or not self._awake:
+            if not alert or not self.session or not self._get_awake():
                 continue
             # Use speech coordination to prevent overlapping voices
             await self._request_background_speech(alert)
@@ -3231,7 +3202,7 @@ class JarvisLive:
             if not self._foreground:
                 await asyncio.sleep(7200)
                 continue
-            if self.session and self._awake:
+            if self.session and self._get_awake():
                 # Don't interrupt if user spoke recently (lock-free read, small race acceptable)
                 recent_speech = (time.monotonic() - self._last_user_speech) < 30
                 if not recent_speech:
@@ -3273,7 +3244,7 @@ class JarvisLive:
             sleep_interval = 120 if self._foreground else 600
             await asyncio.sleep(sleep_interval)
 
-            if not self.session or not self._awake:
+            if not self.session or not self._get_awake():
                 continue
 
             # Skip proactive mode when not in foreground
@@ -3320,8 +3291,7 @@ class JarvisLive:
                 self._phone_active = False
                 continue
             self._phone_active = True  # phone is streaming — silence PC mic
-            # Lock-free read (small race acceptable)
-            speaking = self._is_speaking
+            speaking = self._get_is_speaking()
             if not speaking and not self.ui.muted:
                 try:
                     out_queue.put_nowait(chunk)
@@ -3672,7 +3642,7 @@ class JarvisLive:
                     self._vision_close_pending = False
                     self._vision_busy = False
                     self._vision_last_time = 0.0
-                    self._interrupted = False
+                    self._set_interrupted(False)
 
                     print("[JARVIS] Connected.")
                     # NÃO loga "restored" aqui - o handle pode ainda ser rejeitado pelo servidor.
@@ -3685,18 +3655,18 @@ class JarvisLive:
                             # Detector failed to start — stay awake and warn
                             self._wake_enabled = False
                             save_wake_word_enabled(False)
-                            self._awake = True
+                            self._set_awake(True)
                             self.ui.set_state("LISTENING")
                             self.ui.write_log("SYS: Wake word unavailable (model missing?) — staying awake. Enable it in settings after downloading the model.")
                             print("[Wake] Detector failed to start — wake word disabled, staying awake")
                         else:
-                            self._awake = False
+                            self._set_awake(False)
                             self.ui.set_state("SLEEPING")
                             self.ui.write_log(
                                 "SYS: JARVIS online — sleeping. Say 'Hey Jarvis' to wake me."
                             )
                     else:
-                        self._awake = True
+                        self._set_awake(True)
                         self.ui.set_state("LISTENING")
                         self.ui.write_log("SYS: JARVIS online.")
 
