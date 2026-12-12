@@ -26,6 +26,11 @@ from core.lazyimport import LazyModule, installed
 # "is it installed?" and still answer without importing anything.
 _PYAUTOGUI = installed("pyautogui")
 _PYPERCLIP = installed("pyperclip")
+_GOOGLE_GENAI = installed("google.genai")
+_CORE_GEMINI = installed("core.gemini")
+
+google_genai = LazyModule("google.genai") if _GOOGLE_GENAI else None
+core_gemini = LazyModule("core.gemini") if _CORE_GEMINI else None
 
 
 def _configure_pyautogui(module) -> None:
@@ -466,8 +471,10 @@ def _screen_find(description: str) -> tuple[int, int] | None:
         return None
 
     try:
-        from google import genai
-        from google.genai import types as gtypes
+        if not google_genai or not core_gemini:
+            raise ImportError
+        gtypes = google_genai.types
+        gemini = core_gemini
 
         _require_pyautogui()
         w, h = pyautogui.size()
@@ -476,7 +483,7 @@ def _screen_find(description: str) -> tuple[int, int] | None:
         img.save(buf, format="PNG")
         image_bytes = buf.getvalue()
 
-        # O SEGREDO DA MIRA: O Gemini é treinado nativamente para dar bounding boxes 
+        # O SEGREDO DA MIRA: O Gemini é treinado nativamente para dar bounding boxes
         # numa escala de 1000x1000. Pedir pixels brutos gera erros de mira.
         prompt = (
             f"Encontre o elemento na interface descrito como: '{description}'. "
@@ -485,7 +492,6 @@ def _screen_find(description: str) -> tuple[int, int] | None:
             f"Se o elemento não estiver visível na tela, responda apenas: NOT_FOUND"
         )
 
-        from core import gemini
         response = gemini.call(
             [gtypes.Part.from_bytes(data=image_bytes, mime_type="image/png"), prompt],
             tier=gemini.FAST, timeout_ms=20_000,
@@ -526,8 +532,10 @@ def _screen_find(description: str) -> tuple[int, int] | None:
         return None
 
     try:
-        from google import genai
-        from google.genai import types as gtypes
+        if not google_genai or not core_gemini:
+            raise ImportError
+        gtypes = google_genai.types
+        gemini = core_gemini
 
         _require_pyautogui()
         w, h  = pyautogui.size()
@@ -543,7 +551,6 @@ def _screen_find(description: str) -> tuple[int, int] | None:
             f"If the element is not visible, reply: NOT_FOUND"
         )
 
-        from core import gemini
         response = gemini.call(
             [gtypes.Part.from_bytes(data=image_bytes, mime_type="image/png"), prompt],
             tier=gemini.FAST, timeout_ms=20_000,

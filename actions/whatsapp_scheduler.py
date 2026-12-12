@@ -6,6 +6,7 @@ Usa WhatsApp Web via CDP (Chrome DevTools Protocol) já implementado no projeto.
 Agenda mensagens para contatos/grupos em horários específicos.
 """
 import json
+import sys
 import threading
 import time
 from datetime import datetime, timedelta
@@ -14,16 +15,12 @@ from core import outcome
 
 
 def _get_config_path():
-    import sys
-    from pathlib import Path
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent / "config" / "whatsapp_scheduler.json"
     return Path(__file__).resolve().parent.parent / "config" / "whatsapp_scheduler.json"
 
 
 def _get_data_path():
-    import sys
-    from pathlib import Path
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent / "data" / "whatsapp_scheduled.json"
     return Path(__file__).resolve().parent.parent / "data" / "whatsapp_scheduled.json"

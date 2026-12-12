@@ -7,24 +7,29 @@ Persistência em JSON, execução em background, notificações.
 """
 import asyncio
 import json
+import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+
+# Lazy import for aiohttp
+try:
+    import aiohttp
+except ImportError:
+    aiohttp = None
+
 from core import outcome
 
 
 def _get_config_path():
-    import sys
-    from pathlib import Path
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent / "config" / "routine_butler.json"
     return Path(__file__).resolve().parent.parent / "config" / "routine_butler.json"
 
 
 def _get_data_path():
-    import sys
-    from pathlib import Path
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent / "data" / "routines.json"
     return Path(__file__).resolve().parent.parent / "data" / "routines.json"
@@ -180,7 +185,6 @@ def _execute_routine_action(action: dict, player=None) -> dict:
         elif action_type == "shell":
             cmd = params.get("command", "")
             if cmd:
-                import subprocess
                 result = subprocess.run(cmd, shell=True, capture_output=True, timeout=60,
                                         creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, 'CREATE_NO_WINDOW') else 0)
                 return {"success": result.returncode == 0, "stdout": result.stdout.decode(errors="ignore")[:500],
@@ -213,7 +217,6 @@ def _send_notification(title: str, message: str, config: dict = None) -> None:
 
     if channels.get("windows_notification"):
         try:
-            import subprocess
             script = f'$wshell = New-Object -ComObject WScript.Shell; $wshell.Popup("{message}", 10, "{title}", 0x40)'
             subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
                            capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -223,14 +226,12 @@ def _send_notification(title: str, message: str, config: dict = None) -> None:
     webhook = channels.get("discord_webhook", "").strip()
     if webhook:
         try:
-            import aiohttp
             asyncio.run(_post_discord(webhook, title, message))
         except Exception:
             pass
 
 
 async def _post_discord(url: str, title: str, message: str) -> None:
-    import aiohttp
     payload = {"embeds": [{"title": title, "description": message, "color": 0x00AAFF,
                           "timestamp": datetime.utcnow().isoformat() + "Z",
                           "footer": {"text": "Ramma Routine Butler"}}]}

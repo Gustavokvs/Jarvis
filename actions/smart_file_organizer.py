@@ -9,6 +9,7 @@ import json
 import mimetypes
 import os
 import shutil
+import sys
 import threading
 import time
 from datetime import datetime
@@ -29,8 +30,6 @@ except ImportError:
 
 
 def _get_config_path():
-    import sys
-    from pathlib import Path
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent / "config" / "smart_organizer.json"
     return Path(__file__).resolve().parent.parent / "config" / "smart_organizer.json"

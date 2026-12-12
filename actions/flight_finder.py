@@ -5,10 +5,12 @@ import json
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from config import is_windows, is_mac, is_linux
+from core import gemini
 
 def _get_base_dir() -> Path:
     if getattr(sys, "frozen", False):
@@ -62,7 +64,6 @@ def _parse_date(raw: str) -> str:
             return val.strftime("%Y-%m-%d")
 
     try:
-        from core import gemini
         result = gemini.text(
             f"Today is {today.strftime('%Y-%m-%d')}. "
             f"Convert this date expression to YYYY-MM-DD: '{raw}'. "
@@ -163,7 +164,6 @@ def _parse_flights_with_gemini(
     )
 
     try:
-        from core import gemini
         response = gemini.call(
             prompt,
             tier=gemini.SMART,

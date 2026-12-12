@@ -5,7 +5,10 @@ Discord em Background - Envia mensagens sem roubar foco.
 Usa Webhook (simples, só envio) ou Bot (completo, precisa token + discord.py).
 """
 import asyncio
+import json
+import sys
 import threading
+from pathlib import Path
 from core import outcome
 
 try:
@@ -23,8 +26,6 @@ except ImportError:
 
 
 def _get_config_path():
-    import sys
-    from pathlib import Path
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent / "config" / "discord_config.json"
     return Path(__file__).resolve().parent.parent / "config" / "discord_config.json"
@@ -35,14 +36,12 @@ def _load_config() -> dict:
     if not path.exists():
         return {}
     try:
-        import json
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return {}
 
 
 def _save_config(config: dict) -> None:
-    import json
     path = _get_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")

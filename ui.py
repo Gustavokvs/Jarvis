@@ -13,6 +13,9 @@ import sys
 import threading
 import time
 import warnings
+import ctypes
+import winreg
+from ctypes import wintypes
 from pathlib import Path
 from typing import Callable, Optional, Tuple, Any
 
@@ -22,6 +25,35 @@ warnings.filterwarnings("ignore", category=FutureWarning, message=".*pynvml.*")
 
 import psutil
 from core.lazyimport import LazyModule, installed
+from memory.config_manager import (
+    AVAILABLE_VOICES,
+    DEFAULT_VOICE,
+    get_brief_enabled,
+    get_hud_style,
+    get_input_device,
+    get_output_device,
+    get_pipeline,
+    get_plugin_enabled,
+    get_provider_config,
+    get_provider_mode,
+    get_sidecar_first,
+    get_sidecar_provider,
+    get_voice,
+    get_wake_word_enabled,
+    save_brief_enabled,
+    save_hud_style,
+    save_input_device,
+    save_output_device,
+    save_plugin_config,
+    save_plugin_enabled,
+    save_providers,
+    save_provider_config,
+    save_push_to_talk_enabled,
+    save_voice,
+    get_push_to_talk_enabled,
+)
+from core import audio_devices
+from core.audio_devices import get_output_volume
 
 # ── Lazy imports for heavy modules (loaded only when actually used) ────────────
 _PYNVML = installed("pynvml")
@@ -238,8 +270,7 @@ def _nvml_gpu_windows() -> float:
     if _nvml_ok is False:
         return -1.0
     try:
-        import ctypes
-
+        # ctypes already imported at module level
         class _Util(ctypes.Structure):
             _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
 
@@ -254,7 +285,7 @@ def _nvml_gpu_windows() -> float:
                     continue
 
         if _nvml_lib is None:
-            import warnings
+            # warnings already imported at module level
             with warnings.catch_warnings():
                 warnings.filterwarnings("ignore", category=FutureWarning, module="pynvml")
                 if pynvml is None:
@@ -348,7 +379,7 @@ class _SysMetrics:
         if self._pynvml_ok is not False:
             try:
                 if self._pynvml_h is None:
-                    import warnings
+                    # warnings already imported at module level
                     with warnings.catch_warnings():
                         warnings.filterwarnings("ignore", category=FutureWarning, module="pynvml")
                         if pynvml is None:
@@ -367,8 +398,7 @@ class _SysMetrics:
 
         # Linux / macOS: libnvidia-ml shared lib via ctypes — init once, reuse
         try:
-            import ctypes
-
+            # ctypes already imported at module level
             class _Util(ctypes.Structure):
                 _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
 
@@ -459,7 +489,7 @@ class HudCanvas(QWidget):
         # settings toggle; the avatar object is kept either way so switching
         # back is instant and costs no reload.
         try:
-            from memory.config_manager import get_hud_style
+            # get_hud_style already imported at module level
             self.hud_style = get_hud_style()
         except Exception:
             self.hud_style = "face"
@@ -1703,7 +1733,6 @@ class CustomizeOverlay(QWidget):
         # ── Assistant voice — Gemini prebuilt voices ─────────────────────────
         # Names are language-neutral proper nouns, so the row reads the same in
         # every locale. Selecting one and applying rebuilds the Live session.
-        from memory.config_manager import AVAILABLE_VOICES, DEFAULT_VOICE
         lay.addSpacing(4)
         lay.addWidget(_lbl("ASSISTANT VOICE", 8, color=C.TEXT_DIM,
                             align=Qt.AlignmentFlag.AlignLeft))
@@ -1968,7 +1997,6 @@ class PluginManagerOverlay(QWidget):
             """)
 
     def _toggle(self, name: str, btn: QPushButton):
-        from memory.config_manager import get_plugin_enabled, save_plugin_enabled
         new_val = not get_plugin_enabled(name)
         save_plugin_enabled(name, new_val)
         self._style_toggle(btn, new_val)
@@ -2107,7 +2135,7 @@ class AudioDeviceOverlay(_HudOverlay):
     def __init__(self, parent=None):
         super().__init__(parent)
         from core.audio_devices import list_devices, DEFAULT_LABEL
-        from memory.config_manager import get_input_device, get_output_device
+        # get_input_device, get_output_device already imported at module level
 
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(f"""
@@ -2241,7 +2269,7 @@ class AudioDeviceOverlay(_HudOverlay):
         # next to the device it applies to.
         _vol_now = None
         try:
-            from core.audio_devices import get_output_volume
+            # get_output_volume already imported at module level
             # The SELECTED output, not the system default. Somebody puts the
             # assistant on their speakers and keeps everything else in their
             # headphones; a slider labelled with one device that moves the
@@ -2328,12 +2356,12 @@ class AudioDeviceOverlay(_HudOverlay):
         stutter a drag, and there is no reason to make the interface wait for
         it.
         """
-        import threading
+        # threading already imported at module level
         value = self._vol.value()
         device = self._out_box.currentData() or ""
 
         def _work():
-            from core import audio_devices
+            # audio_devices already imported at module level
             if not audio_devices.set_output_volume(value, device):
                 print(f"[Audio] the volume of '{device}' could not be set "
                       f"to {value}%")
@@ -2350,7 +2378,7 @@ class AudioDeviceOverlay(_HudOverlay):
         if not hasattr(self, "_vol"):
             return
         try:
-            from core.audio_devices import get_output_volume
+            # get_output_volume already imported at module level
             now = get_output_volume(self._out_box.currentData() or "")
         except Exception:
             now = None
@@ -2372,7 +2400,7 @@ class AudioDeviceOverlay(_HudOverlay):
         Results come back by signal, not by timer. See the note on
         `_level_seen` above for why that distinction is the whole feature.
         """
-        import threading
+        # threading already imported at module level
 
         name = box.currentData() or ""
         self._active = (button, label, meter)
@@ -2384,7 +2412,7 @@ class AudioDeviceOverlay(_HudOverlay):
             meter.show()
 
         def _work():
-            from core import audio_devices
+            # audio_devices already imported at module level
             try:
                 if kind == "input":
                     res = audio_devices.measure_input(
@@ -2420,10 +2448,6 @@ class AudioDeviceOverlay(_HudOverlay):
         label.setText(text)
 
     def _apply(self):
-        from memory.config_manager import (
-            get_input_device, get_output_device,
-            save_input_device, save_output_device,
-        )
         new_in  = self._in_box.currentData()  or ""
         new_out = self._out_box.currentData() or ""
         changed = (new_in != get_input_device()) or (new_out != get_output_device())
@@ -2717,10 +2741,7 @@ class ProvidersOverlay(_HudOverlay):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        # Imported HERE, on the click — never at startup. See the class docstring.
-        from memory.config_manager import (get_pipeline, get_provider_config,
-                                           get_provider_mode, get_sidecar_first,
-                                           get_sidecar_provider)
+        # get_pipeline, get_provider_config, get_provider_mode already imported at module level
         from providers import registry
 
         self._registry = registry
@@ -2912,7 +2933,7 @@ class ProvidersOverlay(_HudOverlay):
         later. Failure is silent: not reaching the endpoint yet is the normal
         state while somebody is still typing an address, and TEST is where a
         real answer about reachability belongs."""
-        import threading
+        # threading already imported at module level
 
         if not pid or pid in self._fetching:
             return
@@ -2947,7 +2968,7 @@ class ProvidersOverlay(_HudOverlay):
         Piper uses it to download the chosen voice. Generic on purpose: the
         panel asks whether the module has a `prepare`, and providers that do not
         need one are simply skipped — nothing here knows what a voice is."""
-        import threading
+        # threading already imported at module level
 
         try:
             decl = self._registry.get_declaration(pid)
@@ -3215,7 +3236,7 @@ class ProvidersOverlay(_HudOverlay):
             # Applying the shortcut is the entire point of the catalog: pick
             # Ollama and the address is already right. The choice itself is
             # saved alongside it — see _current_entry for why.
-            from memory.config_manager import save_provider_config
+            # save_provider_config already imported at module level
             for _p, _e, entry, _d in self._catalog(slot):
                 if _p == pid and _e == eid:
                     values = dict(entry.get("values") or {})
@@ -3446,7 +3467,7 @@ class ProvidersOverlay(_HudOverlay):
         self._remember_edits()
         self._sidecar = pid
         if pid and eid:
-            from memory.config_manager import save_provider_config
+            # save_provider_config already imported at module level
             for _p, _e, entry, _d in self._catalog("llm"):
                 if _p == pid and _e == eid:
                     values = dict(entry.get("values") or {})
@@ -3512,7 +3533,7 @@ class ProvidersOverlay(_HudOverlay):
 
         Without it, changing the speech engine wiped an API key somebody had
         just entered into the box above."""
-        from memory.config_manager import save_provider_config
+        # save_provider_config already imported at module level
         for pid in list(self._edits):
             try:
                 save_provider_config(pid, self._values(pid))
@@ -3549,7 +3570,7 @@ class ProvidersOverlay(_HudOverlay):
         # so the assistant is told the truth about its own eyes.
         seen = (getattr(inst, "caps", {}) or {}).get("vision")
         if ok and seen is not None:
-            from memory.config_manager import save_provider_config
+            # save_provider_config already imported at module level
             save_provider_config(pid, {"vision": "1" if seen else ""})
             entry = self._edits.get(pid, {}).get("vision")
             if entry is not None and isinstance(entry[0], QComboBox):
@@ -3594,9 +3615,7 @@ class ProvidersOverlay(_HudOverlay):
     def _install(self, pid: str) -> None:
         """Fetch a provider's optional dependency, off the Qt thread — pip takes
         tens of seconds and a frozen window looks like a crashed one."""
-        import subprocess
-        import sys as _sys
-        import threading
+        # subprocess, sys, threading already imported at module level
 
         decl = self._registry.get_declaration(pid) or {}
         pkg = decl.get("install")
@@ -3607,7 +3626,7 @@ class ProvidersOverlay(_HudOverlay):
         def work():
             try:
                 r = subprocess.run(
-                    [_sys.executable, "-m", "pip", "install", pkg],
+                    [sys.executable, "-m", "pip", "install", pkg],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
                 good = r.returncode == 0
                 tail = r.stdout.decode("utf-8", "replace").strip().splitlines()
@@ -3621,9 +3640,6 @@ class ProvidersOverlay(_HudOverlay):
         threading.Thread(target=work, daemon=True).start()
 
     def _apply(self) -> None:
-        from memory.config_manager import (get_pipeline, get_provider_mode,
-                                           save_providers)
-
         before = (get_provider_mode(), dict(get_pipeline()))
 
         # ONE write, not five. See save_providers for what the five cost.
@@ -3953,7 +3969,6 @@ class PluginSettingsOverlay(QWidget):
         return out
 
     def _save_ns(self, ns: str):
-        from memory.config_manager import save_plugin_config
         save_plugin_config(ns, self._gather(ns))
 
     def _save_all(self):
@@ -4539,8 +4554,7 @@ class MainWindow(QMainWindow):
         self._ctrl_drawer = self._build_controls_drawer()
         self._warm_wake_state()
         self._update_autostart_btn(self._check_autostart())
-        from memory.config_manager import get_brief_enabled as _gbe
-        self._update_brief_btn(_gbe())
+        self._update_brief_btn(get_brief_enabled())
 
         self._clock_tmr = QTimer(self)
         self._clock_tmr.timeout.connect(self._tick_clock)
@@ -4655,8 +4669,7 @@ class MainWindow(QMainWindow):
             # Reuse camera index detected by screen_processor (cached in api_keys.json)
             cam_idx = 0
             try:
-                import json as _j
-                cfg = _j.loads((CONFIG_DIR / "api_keys.json").read_text())
+                cfg = json.loads((CONFIG_DIR / "api_keys.json").read_text())
                 cam_idx = int(cfg.get("camera_index", 0))
             except Exception:
                 pass
@@ -4846,7 +4859,7 @@ class MainWindow(QMainWindow):
         """
         if PIL is None:
             return False
-        import math
+        # math already imported at module level
 
         CYAN   = (0, 212, 255)
         DIM    = (0, 100, 140)
@@ -5002,9 +5015,7 @@ class MainWindow(QMainWindow):
             # ── 1) SHGetKnownFolderPath(FOLDERID_Desktop) — the canonical
             #       answer; follows OneDrive redirection. No dependencies. ──
             try:
-                import ctypes
-                from ctypes import wintypes
-
+                # ctypes and wintypes already imported at module level
                 class _GUID(ctypes.Structure):
                     _fields_ = [("Data1", wintypes.DWORD),
                                 ("Data2", wintypes.WORD),
@@ -5027,7 +5038,6 @@ class MainWindow(QMainWindow):
 
             # ── 2) Registry: User Shell Folders (may contain %VARS%) ──────
             try:
-                import winreg
                 with winreg.OpenKey(
                         winreg.HKEY_CURRENT_USER,
                         r"Software\Microsoft\Windows\CurrentVersion"
@@ -5866,12 +5876,12 @@ class MainWindow(QMainWindow):
 
     def _show_content(self, title: str, text: str):
         """Slot — runs on Qt main thread. Updates and shows the content panel."""
-        import time as _time
+        # time already imported at module level
         # The panel opens below the head, so the head looks down at it. It is a
         # tiny thing that answers "did that land?" before you read a word.
         self.hud.glance(0.0, -0.85, hold=1.3)
         self._content_title_lbl.setText(title.upper()[:48])
-        self._content_ts_lbl.setText(_time.strftime("%H:%M:%S"))
+        self._content_ts_lbl.setText(time.strftime("%H:%M:%S"))
         self._content_display.setPlainText(text)
         self._content_display.moveCursor(
             self._content_display.textCursor().MoveOperation.Start
@@ -5948,7 +5958,7 @@ class MainWindow(QMainWindow):
                     f'&middot; {e(u)}</div>')
         parts.append('</div>')
 
-        import time as _time
+        # time already imported at module level
         self.hud.glance(0.0, -0.85, hold=1.3)
         # Left as written, not upper-cased. The other content-panel titles are
         # the app's own English labels, but this one is the document's name in
@@ -5957,7 +5967,7 @@ class MainWindow(QMainWindow):
         # dotted capital İ. Python has no locale-aware upper to reach for, and
         # imposing one language's rules on all of them is the bug, not the fix.
         self._content_title_lbl.setText((title or "Document")[:48])
-        self._content_ts_lbl.setText(_time.strftime("%H:%M:%S"))
+        self._content_ts_lbl.setText(time.strftime("%H:%M:%S"))
         self._content_display.setHtml("".join(parts))
         self._content_display.moveCursor(
             self._content_display.textCursor().MoveOperation.Start)
@@ -6311,7 +6321,6 @@ class MainWindow(QMainWindow):
         """Returns True if auto-start is currently registered on this OS."""
         try:
             if _OS == "Windows":
-                import winreg
                 key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                     r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ)
                 try:
@@ -6334,7 +6343,6 @@ class MainWindow(QMainWindow):
         try:
             script = str(Path(__file__).resolve().parent / "main.py")
             if _OS == "Windows":
-                import winreg
                 reg = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
                     r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_ALL_ACCESS)
                 if currently_on:
@@ -6409,7 +6417,6 @@ class MainWindow(QMainWindow):
             """)
 
     def _toggle_brief(self):
-        from memory.config_manager import get_brief_enabled, save_brief_enabled
         new_val = not get_brief_enabled()
         save_brief_enabled(new_val)
         self._update_brief_btn(new_val)
@@ -6432,7 +6439,6 @@ class MainWindow(QMainWindow):
         ready, enabled = False, False
         try:
             from core.wake_word import is_ready
-            from memory.config_manager import get_wake_word_enabled
             ready, enabled = is_ready(), get_wake_word_enabled()
         except Exception:
             pass
@@ -6473,7 +6479,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "_ptt_btn"):
             return
         from core.hotkey import chord_label
-        from memory.config_manager import get_push_to_talk_enabled
+        # get_push_to_talk_enabled already imported at module level
         _on = f"""
             QPushButton {{ background: #001a08; color: {C.GREEN};
                 border: 1px solid {C.GREEN_D}; border-radius: 3px;
@@ -6496,7 +6502,7 @@ class MainWindow(QMainWindow):
 
 
     def _refresh_hud_btn(self):
-        from memory.config_manager import get_hud_style
+        # get_hud_style already imported at module level
         face = get_hud_style() == "face"
         # Neither state is "off", so both read as active — this is a choice
         # between two things, not a switch with a disabled side.
@@ -6518,7 +6524,6 @@ class MainWindow(QMainWindow):
     def _toggle_hud_style(self):
         """Swap the centrepiece. Both objects stay in memory, so the change is
         instant and switching back costs nothing."""
-        from memory.config_manager import get_hud_style, save_hud_style
         want = "core" if get_hud_style() == "face" else "face"
         save_hud_style(want)
         try:
@@ -6532,8 +6537,7 @@ class MainWindow(QMainWindow):
             else "SYS: HUD switched to the reactor core.")
 
     def _toggle_ptt(self):
-        from memory.config_manager import (get_push_to_talk_enabled,
-                                           save_push_to_talk_enabled)
+        # get_push_to_talk_enabled, save_push_to_talk_enabled already imported at module level
         want = not get_push_to_talk_enabled()
         save_push_to_talk_enabled(want)
         scope = None
@@ -6556,7 +6560,7 @@ class MainWindow(QMainWindow):
         and a short timer closes it; held down, auto-repeat keeps pushing that
         timer out, which behaves like holding a key.
         """
-        from PyQt6.QtGui import QKeySequence, QShortcut
+        # QKeySequence, QShortcut already imported at module level
         from core.hotkey import qt_sequence
 
         if not needed:
@@ -6714,7 +6718,6 @@ class MainWindow(QMainWindow):
         # session so the new voice takes effect (it's fixed at connect time).
         voice_changed = False
         if voice:
-            from memory.config_manager import get_voice, save_voice
             if voice != get_voice():
                 save_voice(voice)
                 voice_changed = True

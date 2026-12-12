@@ -9,6 +9,7 @@ import json
 import socket
 import ssl
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime
@@ -36,8 +37,6 @@ except ImportError:
 
 
 def _get_config_path():
-    import sys
-    from pathlib import Path
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent / "config" / "web_reputation.json"
     return Path(__file__).resolve().parent.parent / "config" / "web_reputation.json"
@@ -76,8 +75,6 @@ def _default_config() -> dict:
 
 
 def _get_cache_path():
-    import sys
-    from pathlib import Path
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent / "cache" / "web_reputation.json"
     return Path(__file__).resolve().parent.parent / "cache" / "web_reputation.json"

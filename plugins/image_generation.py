@@ -9,6 +9,7 @@ import asyncio
 import base64
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -34,8 +35,6 @@ except ImportError:
 
 
 def _get_config_path():
-    import sys
-    from pathlib import Path
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent / "config" / "image_generation.json"
     return Path(__file__).resolve().parent.parent / "config" / "image_generation.json"

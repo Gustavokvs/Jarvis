@@ -106,6 +106,10 @@ pynvml                       # system_monitor + the HUD's GPU meter (NVIDIA)
 #                            #   (also needs ffmpeg on PATH for most formats)
 #   pip install mediapipe    # pushup_counter: elbow-angle rep detection
 
+# ── Missing dependencies (blockers for fresh clones) ────────────────────────────
+# These are imported by the codebase but were not declared — fresh clones fail.
+# (All now declared in their respective sections above)
+
 # ── Optional: running the assistant on your own models ───────────────────────
 # ⚙ → ENGINE & PROVIDERS lets you replace Gemini Live with your own speech
 # recognition, language model and voice — or point only the assistant's

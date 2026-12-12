@@ -38,6 +38,8 @@ dependencies = [
     "psutil>=5.9,<8",
     "send2trash",
     "python-pptx",
+    "python-magic",
+    "miniaudio",
 
     # Remote dashboard
     "fastapi>=0.110,<1",
@@ -70,6 +72,7 @@ optional-dependencies = {
     "wake" = ["openwakeword"],
     "local-stt" = ["faster-whisper"],
     "local-tts" = ["piper-tts"],
+    "windows" = ["winsdk; sys_platform == 'win32'"],
     "dev" = [
         "ruff",
         "black",

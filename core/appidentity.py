@@ -48,6 +48,8 @@ THE ASSISTANT IS NEVER A TARGET
 """
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 import os
 import platform
 import re
@@ -379,8 +381,6 @@ def _windows_by_pid() -> dict[int, list[str]]:
     if _OS != "Windows":
         return {}
     try:
-        import ctypes
-        from ctypes import wintypes
 
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         titles: dict[int, list[str]] = {}
@@ -626,8 +626,6 @@ def _post_close_windows(pid: int) -> int:
     if _OS != "Windows":
         return 0
     try:
-        import ctypes
-        from ctypes import wintypes
 
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         WM_CLOSE = 0x0010
@@ -747,8 +745,6 @@ def _hwnds_for(pid: int) -> list[int]:
     if _OS != "Windows":
         return []
     try:
-        import ctypes
-        from ctypes import wintypes
 
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         found: list[int] = []
@@ -793,9 +789,6 @@ def focus(match: "Match") -> bool:
         if not hwnds:
             return False
         try:
-            import ctypes
-            from ctypes import wintypes
-
             user32 = ctypes.WinDLL("user32", use_last_error=True)
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             SW_RESTORE = 9

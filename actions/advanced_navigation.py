@@ -9,6 +9,7 @@ Usa CDP (Chrome DevTools Protocol) ou Playwright/Selenium.
 import asyncio
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -34,8 +35,6 @@ except ImportError:
 
 
 def _get_config_path():
-    import sys
-    from pathlib import Path
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent / "config" / "advanced_navigation.json"
     return Path(__file__).resolve().parent.parent / "config" / "advanced_navigation.json"

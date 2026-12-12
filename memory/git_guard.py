@@ -97,7 +97,7 @@ exit 0
             # Torna executável (Linux/Mac) - no Windows o git usa o shebang
             try:
                 os.chmod(PRE_COMMIT_HOOK, 0o755)
-            except:
+            except Exception:
                 pass
 
             self.hook_installed = True
@@ -145,7 +145,7 @@ exit 0
                         for m in matches[:3]:  # max 3 por padrão
                             line_num = content[:m.start()].count('\n') + 1
                             violations.append(f"Conteúdo sensível em {rel_path}:{line_num} (match: {pattern[:50]})")
-        except:
+        except Exception:
             pass
 
         return violations

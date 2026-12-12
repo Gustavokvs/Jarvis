@@ -5,12 +5,14 @@ Ação dedicada: cria arquivo de notas na Área de Trabalho e opcionalmente abre
 Resolve o problema de "diz que fez mas não fez" - aqui o arquivo É criado de verdade.
 Inclui retry robusto para erros de permissão (Access Denied), OneDrive sync, Windows Defender.
 """
+import ctypes
 import threading
 import time
 import subprocess
 import platform
 import os
 import stat
+import winreg
 from pathlib import Path
 
 from core import outcome
@@ -27,7 +29,6 @@ def _is_onedrive_placeholder(path: Path) -> bool:
     if _SYSTEM != "Windows":
         return False
     try:
-        import ctypes
         attrs = ctypes.windll.kernel32.GetFileAttributesW(str(path))
         if attrs == -1:
             return False
@@ -52,7 +53,6 @@ def _force_ondemand_download(path: Path) -> bool:
 
 def _get_desktop() -> Path:
     if _SYSTEM == "Linux":
-        import os
         xdg = os.environ.get("XDG_DESKTOP_DIR", "")
         if xdg and Path(xdg).exists():
             return Path(xdg)
@@ -62,7 +62,6 @@ def _get_desktop() -> Path:
         # Tenta pegar o caminho real da Área de Trabalho (inclui OneDrive)
         # 1. Tenta via registro do Windows (Shell Folders)
         try:
-            import winreg
             key = winreg.OpenKey(
                 winreg.HKEY_CURRENT_USER,
                 r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders"
@@ -76,7 +75,6 @@ def _get_desktop() -> Path:
 
         # 2. Tenta via SHGetKnownFolderPath (FOLDERID_Desktop) - método mais confiável
         try:
-            import ctypes
             from ctypes import wintypes
             from ctypes import windll, byref
             from ctypes.wintypes import HRESULT, PWSTR

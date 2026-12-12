@@ -28,6 +28,7 @@ NO NEW DEPENDENCY
 from __future__ import annotations
 
 import io
+import numpy as np
 import struct
 import wave
 from typing import Iterator
@@ -43,7 +44,6 @@ CHANNELS = 1
 
 def to_float32(pcm: bytes):
     """16-bit PCM -> float32 in [-1, 1], which is what speech models take."""
-    import numpy as np
     if not pcm:
         return np.zeros(0, dtype=np.float32)
     # An odd byte count means a chunk was cut mid-sample. Dropping the stray
@@ -60,7 +60,6 @@ def to_pcm16(samples) -> bytes:
     Wrapping is what happens if you cast without clipping, and it turns a moment
     of loudness into a burst of white noise — much worse than the clipping it
     replaces."""
-    import numpy as np
     arr = np.asarray(samples, dtype=np.float32)
     return (np.clip(arr, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
 
@@ -70,7 +69,6 @@ def resample(pcm: bytes, src_rate: int, dst_rate: int) -> bytes:
     so the common case costs a comparison."""
     if src_rate == dst_rate or not pcm:
         return pcm
-    import numpy as np
     src = to_float32(pcm)
     if src.size == 0:
         return b""
@@ -89,7 +87,6 @@ def to_mono(pcm: bytes, channels: int) -> bytes:
     stereo even when asked for mono, and playing that as mono halves the pitch."""
     if channels <= 1 or not pcm:
         return pcm
-    import numpy as np
     arr = to_float32(pcm)
     usable = (arr.size // channels) * channels
     return to_pcm16(arr[:usable].reshape(-1, channels).mean(axis=1))
@@ -126,7 +123,6 @@ def wav_to_pcm(data: bytes, want_rate: int = SPEAKER_RATE) -> bytes:
 def _requantise(frames: bytes, width: int) -> bytes:
     """8-, 24- or 32-bit PCM down to 16-bit. Rare, but a voice that reports 32
     is not a reason to play silence."""
-    import numpy as np
     if width == 1:                                   # unsigned 8-bit
         arr = (np.frombuffer(frames, dtype=np.uint8).astype(np.float32) - 128) / 128.0
     elif width == 3:                                 # packed 24-bit

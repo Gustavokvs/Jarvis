@@ -27,9 +27,19 @@ WHY THIS IS CACHED
 
 from __future__ import annotations
 
+import platform
 import threading
 import time
 from typing import Optional
+
+from core.lazyimport import LazyModule, installed
+
+# ── Lazy imports for heavy modules (loaded only when actually used) ────────────
+_SOUNDDEVICE = installed("sounddevice")
+_NUMPY = installed("numpy")
+
+sounddevice = LazyModule("sounddevice") if _SOUNDDEVICE else None
+numpy = LazyModule("numpy") if _NUMPY else None
 
 # The label shown for "let the OS decide", and the value stored in config for
 # it. Empty string, so an untouched install and a deliberately-default install
@@ -129,7 +139,7 @@ def _transport_works(idx: int, kind: str, api_key) -> bool:
 
     ok = False
     try:
-        import sounddevice as sd
+        sd = sounddevice
         rate = _RATES.get(kind, 16000)
         secs = _PROBE_SECONDS.get(kind, 0.5)
 
@@ -220,7 +230,7 @@ def _usable(idx: int, kind: str) -> bool:
     closing costs milliseconds and is the only answer that holds."""
     st = None
     try:
-        import sounddevice as sd
+        sd = sounddevice
         rate = _RATES.get(kind, 16000)
         if kind == "input":
             st = sd.InputStream(samplerate=rate, channels=1, dtype="int16",
@@ -264,8 +274,7 @@ def _query() -> dict[str, list[str]]:
     Only real, selectable devices — see the note above."""
     out: dict[str, list[str]] = {"input": [], "output": []}
     try:
-        import platform
-        import sounddevice as sd
+        sd = sounddevice
 
         devices = list(sd.query_devices())
         try:
@@ -365,8 +374,7 @@ def resolve(name: str, kind: str):
         return None
 
     try:
-        import platform
-        import sounddevice as sd
+        sd = sounddevice
 
         devices = list(sd.query_devices())
         try:
@@ -473,8 +481,8 @@ def measure_input(name: str, seconds: float = 3.0, on_level=None) -> dict:
     idx = resolve(name, "input")
     peak_seen = [0]
     try:
-        import numpy as np
-        import sounddevice as sd
+        np = numpy
+        sd = sounddevice
 
         rate = _RATES.get("input", 16000)
 
@@ -521,8 +529,8 @@ def play_tone(name: str, seconds: float = 0.6) -> dict:
     """
     idx = resolve(name, "output")
     try:
-        import numpy as np
-        import sounddevice as sd
+        np = numpy
+        sd = sounddevice
 
         rate = _RATES.get("output", 24000)
         t = np.linspace(0, seconds, int(rate * seconds), endpoint=False)
@@ -628,7 +636,6 @@ def _endpoint_for(name: str):
 
 
 def _platform_is() -> str:
-    import platform
     return platform.system()
 
 
@@ -690,3 +697,17 @@ def set_output_volume(percent: int, name: str = "") -> bool:
     except Exception as e:
         print(f"[Audio] could not set the output volume: {e}")
         return False
+
+
+def get_output_device_index() -> Optional[int]:
+    """Get the configured output device index for TTS playback.
+
+    This is a convenience function that combines config lookup with device resolution.
+    Returns None for system default.
+    """
+    try:
+        from memory.config_manager import get_output_device
+        name = get_output_device()
+        return resolve(name, "output")
+    except Exception:
+        return None

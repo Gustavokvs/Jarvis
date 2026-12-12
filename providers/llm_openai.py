@@ -31,6 +31,7 @@ WHAT IS DELIBERATELY NOT HERE
 """
 from __future__ import annotations
 
+import base64
 import json
 from importlib.util import find_spec
 from typing import Any, AsyncIterator, Optional
@@ -244,7 +245,6 @@ def parts_to_openai(parts: list) -> Any:
                 data = getattr(blob, "data", None)
                 mime = getattr(blob, "mime_type", None) or "image/png"
                 if isinstance(data, bytes):
-                    import base64
                     data = base64.b64encode(data).decode("ascii")
                 out.append({"type": "image_url",
                             "image_url": {"url": f"data:{mime};base64,{data}"}})
@@ -262,7 +262,6 @@ def parts_to_openai(parts: list) -> Any:
             data = blob.get("data")
             mime = blob.get("mime_type") or "image/png"
             if isinstance(data, bytes):
-                import base64
                 data = base64.b64encode(data).decode("ascii")
             out.append({"type": "image_url",
                         "image_url": {"url": f"data:{mime};base64,{data}"}})

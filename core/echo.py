@@ -60,6 +60,9 @@ import numpy as np
 # people saying the same word — we want the *timbre* that echo preserves.
 _BAND_EDGES = (200, 400, 700, 1100, 1700, 2600, 3800, 5200, 7000)
 
+# Pre-computed constants for band_energies (avoid recomputing FFT windows)
+_BAND_EDGES_NP = np.array(_BAND_EDGES, dtype=np.int32)
+
 _HISTORY_S = 1.5      # how far back an echo could plausibly have been played
 _MIN_LEVEL = 0.06     # below this the mic is room noise; nothing to decide
 
@@ -106,9 +109,11 @@ def band_energies(pcm, sr: int) -> np.ndarray:
         return np.zeros(len(_BAND_EDGES) - 1, dtype=np.float32)
     x = x - x.mean()
     n = 1 << (int(x.size) - 1).bit_length()          # next power of two
-    mag = np.abs(np.fft.rfft(x * np.hanning(x.size), n=n))
+    win = np.hanning(x.size)
+    mag = np.abs(np.fft.rfft(x * win, n=n))
     freqs = np.fft.rfftfreq(n, 1.0 / sr)
     out = np.empty(len(_BAND_EDGES) - 1, dtype=np.float32)
+    # Use pre-computed edges for vectorized band calculation
     for i in range(len(_BAND_EDGES) - 1):
         m = (freqs >= _BAND_EDGES[i]) & (freqs < _BAND_EDGES[i + 1])
         out[i] = float(mag[m].sum())

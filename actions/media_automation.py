@@ -7,6 +7,7 @@ extração de áudio, thumbnails, metadata.
 """
 import json
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -26,8 +27,6 @@ except ImportError:
 
 
 def _get_config_path():
-    import sys
-    from pathlib import Path
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent / "config" / "media_automation.json"
     return Path(__file__).resolve().parent.parent / "config" / "media_automation.json"
@@ -236,7 +235,6 @@ def _get_video_info(filepath: Path) -> dict:
         result = subprocess.run(cmd, capture_output=True, timeout=10,
                                 creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, 'CREATE_NO_WINDOW') else 0)
         if result.returncode == 0:
-            import json
             return json.loads(result.stdout.decode())
     except Exception:
         pass

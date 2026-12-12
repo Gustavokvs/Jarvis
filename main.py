@@ -3,39 +3,6 @@
 import platform as _platform
 import subprocess as _subprocess
 
-# ── Nuclear: force CREATE_NO_WINDOW on EVERY subprocess call on Windows ───────
-# This patches Popen itself, so no per-file flag is needed anywhere.
-if _platform.system() == "Windows":
-    _OrigPopen = _subprocess.Popen
-
-    class _Popen(_OrigPopen):
-        def __init__(self, args, **kw):
-            kw["creationflags"] = kw.get("creationflags", 0) | _subprocess.CREATE_NO_WINDOW
-            kw.pop("startupinfo", None)  # drop any stale/shared STARTUPINFO
-            super().__init__(args, **kw)
-
-    _subprocess.Popen = _Popen
-
-
-# ── Console must survive non-UTF-8 code pages ────────────────────────────────
-# Every status line in this file carries an emoji, and on a legacy Windows
-# console the active code page is the system one — cp1254 in Turkey, cp1251 in
-# Russia, cp932 in Japan. Printing an emoji there raises UnicodeEncodeError, and
-# because most of these prints sit inside the receive loop it takes the session
-# down on startup. Reconfiguring to UTF-8 with a replacement fallback costs
-# nothing and makes the app launch the same way in every locale.
-import sys as _sys
-
-for _stream in ("stdout", "stderr"):
-    try:
-        _s = getattr(_sys, _stream, None)
-        if _s is not None and hasattr(_s, "reconfigure"):
-            _s.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass  # pythonw / redirected pipes / anything exotic — never fatal
-
-# ─────────────────────────────────────────────────────────────────────────────
-
 import asyncio
 import os
 import re
@@ -53,11 +20,49 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-import sounddevice as sd
 import numpy as np
-from google import genai
-from google.genai import types
 from ui import JarvisUI
+
+
+def _apply_windows_subprocess_patch() -> None:
+    """Force CREATE_NO_WINDOW on EVERY subprocess call on Windows.
+
+    This patches Popen itself, so no per-file flag is needed anywhere.
+    Should be called once at app startup.
+    """
+    if _platform.system() == "Windows":
+        _OrigPopen = _subprocess.Popen
+
+        class _Popen(_OrigPopen):
+            def __init__(self, args, **kw):
+                kw["creationflags"] = kw.get("creationflags", 0) | _subprocess.CREATE_NO_WINDOW
+                kw.pop("startupinfo", None)  # drop any stale/shared STARTUPINFO
+                super().__init__(args, **kw)
+
+        _subprocess.Popen = _Popen
+
+
+def _configure_console_utf8() -> None:
+    """Reconfigure stdout/stderr to UTF-8 with replacement fallback.
+
+    Every status line carries an emoji, and on a legacy Windows console
+    the active code page is the system one — cp1254 in Turkey, cp1251 in
+    Russia, cp932 in Japan. Printing an emoji there raises UnicodeEncodeError.
+    Should be called once at app startup.
+    """
+    for _stream in ("stdout", "stderr"):
+        try:
+            _s = getattr(sys, _stream, None)
+            if _s is not None and hasattr(_s, "reconfigure"):
+                _s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass  # pythonw / redirected pipes / anything exotic — never fatal
+
+# Heavy modules loaded lazily via _lazy_import()
+# import sounddevice as sd
+# from google import genai
+# from google.genai import types
+# from providers import registry
 from memory.memory_manager import (
     load_memory,
     update_memory,
@@ -66,6 +71,9 @@ from memory.memory_manager import (
     pop_last_session,
     search_memory,
     set_trim_notifier,
+    save_resumption_handle,
+    load_resumption_handle,
+    clear_resumption_handle,
 )
 
 # The file-backed tools (open_app, web_search, browser_control, …) are no longer
@@ -75,7 +83,8 @@ from memory.memory_manager import (
 # (screen_process, close_camera, save_memory, manage_monitor, shutdown_jarvis,
 # system_status).
 from core import outcome
-from core.action_loader import strip_meta, discover_actions
+from core.action_loader import strip_meta
+from core.plugin_loader import discover_plugins
 from actions.screen_processor import _capture_camera, _capture_screen
 from actions.system_monitor import SystemMonitor, get_system_status
 from core.ram_optimizer import RAMOptimizerEngine
@@ -101,9 +110,12 @@ from memory.config_manager import (
     save_output_device,
     get_input_device,
     get_output_device,
+    get_provider_mode,
+    save_provider_config,
+    get_pipeline,
+    get_provider_config,
 )
 from core import gemini as _gemini
-from core.plugin_loader import discover_plugins
 from core import undo as undo_stack
 from core import confirm as confirm_gate
 from core import audio_devices
@@ -118,12 +130,14 @@ from core.wake_word import (
     is_ready as wake_is_ready,
     install_and_download as wake_install,
 )
+from core import platform_support
+from core.memoria_curta import salvar_estado, carregar_estado, flush
 
 # ── Shared STT for Voice Interrupt (VAD disabled for short phrases) ────────────
 # Defined once at module level to avoid duplicate class definitions
 try:
-    from providers.stt_whisper import WhisperSTT as _WhisperSTTBase
-    class WhisperSTTNoVAD(_WhisperSTTBase):
+    from providers.stt_whisper import WhisperSTT
+    class WhisperSTTNoVAD(WhisperSTT):
         """Whisper STT with VAD filter disabled for reliable short-phrase detection."""
         def _transcribe_blocking(self, samples):
             segments, info = self._model.transcribe(
@@ -280,6 +294,17 @@ _STALL_LIMIT = 30.0
 _VIS_WIN = 1024  # ~43 ms analysis window at 24 kHz: enough for formants
 _VIS_HOP = 480  # 20 ms between frames, i.e. 50 shapes a second
 
+# Pre-computed constants for _pcm_visemes (avoid recomputing FFT windows every call)
+_VIS_WIN_ARR = np.hanning(_VIS_WIN).astype(np.float32)
+_VIS_FREQS = np.fft.rfftfreq(_VIS_WIN, 1.0 / RECEIVE_SAMPLE_RATE)
+_VIS_BANDS = {
+    'f1_lo': (_VIS_FREQS >= 150) & (_VIS_FREQS < 450),   # F1 of close vowels
+    'f1_hi': (_VIS_FREQS >= 450) & (_VIS_FREQS < 1100),   # F1 of open vowels
+    'f2_bk': (_VIS_FREQS >= 600) & (_VIS_FREQS < 1300),   # F2 of rounded vowels
+    'f2_fr': (_VIS_FREQS >= 1700) & (_VIS_FREQS < 3200),  # F2 of spread vowels
+    'hiss':  (_VIS_FREQS >= 3800) & (_VIS_FREQS < 8000),  # fricatives
+}
+
 # Delay from handing the first bytes of a reply to an already-running output
 # stream to hearing them: one callback period, plus whatever the DAC adds.
 _FIRST_SOUND = CHUNK_SIZE / RECEIVE_SAMPLE_RATE  # ~43 ms
@@ -294,7 +319,7 @@ _CURSOR_SLACK = 0.15
 # this is uncertain it is biased to lead.
 
 
-def _pcm_visemes(samples, sr: int = 24000):
+def _pcm_visemes(samples, sr: int = RECEIVE_SAMPLE_RATE):
     """Slice a PCM block into (level, openness, width) frames, one per 20 ms.
 
     Returns [] on anything unexpected — the mouth falls back to loudness-only
@@ -304,13 +329,12 @@ def _pcm_visemes(samples, sr: int = 24000):
         x = np.asarray(samples, dtype=np.float32)
         if x.size < _VIS_WIN:
             return []
-        win = np.hanning(_VIS_WIN).astype(np.float32)
-        freqs = np.fft.rfftfreq(_VIS_WIN, 1.0 / sr)
-        b_f1_lo = (freqs >= 150) & (freqs < 450)  # F1 of close vowels
-        b_f1_hi = (freqs >= 450) & (freqs < 1100)  # F1 of open vowels
-        b_f2_bk = (freqs >= 600) & (freqs < 1300)  # F2 of rounded vowels
-        b_f2_fr = (freqs >= 1700) & (freqs < 3200)  # F2 of spread vowels
-        b_hiss = (freqs >= 3800) & (freqs < 8000)  # fricatives
+        win = _VIS_WIN_ARR
+        b_f1_lo = _VIS_BANDS['f1_lo']
+        b_f1_hi = _VIS_BANDS['f1_hi']
+        b_f2_bk = _VIS_BANDS['f2_bk']
+        b_f2_fr = _VIS_BANDS['f2_fr']
+        b_hiss = _VIS_BANDS['hiss']
 
         # One frame per hop across the *whole* block. Stepping only while a full
         # window fits stopped 1024 - 480 samples short of the end, so a 200 ms
@@ -406,8 +430,7 @@ def _describe_limits(has_vision: bool, has_mic: bool) -> str:
     # happened, which is how "it does not work properly on Linux" was described
     # for a long time without anybody being able to name the failing part.
     try:
-        from core import platform_support
-
+        # platform_support already imported at module level
         out.extend(platform_support.describe_for_model(platform_support.detect()))
     except Exception as _e:
         print(f"[Limits] platform capabilities unavailable: {_e}")
@@ -893,6 +916,11 @@ class JarvisLive:
         self._tts_volume: float = 1.0  # 0.0 to 1.0, persisted TTS volume (set via mudar_volume)
         self._conn_backoff: int = 3  # Reconnection backoff (seconds)
 
+        # ── Thread-safety locks for audio callback and shared state ────────────
+        self._audio_state_lock = threading.Lock()  # Protects audio callback state
+        self._session_lock = threading.Lock()      # Protects session/out_queue
+        self._speaking_lock = threading.Lock()     # Protects _is_speaking (for audio callback)
+
     # ── Thread-safe state accessors ────────────────────────────────────────────
     def _get_awake(self) -> bool:
         with self._state_lock:
@@ -903,11 +931,11 @@ class JarvisLive:
             self._awake = value
 
     def _get_is_speaking(self) -> bool:
-        with self._state_lock:
+        with self._speaking_lock:
             return self._is_speaking
 
     def _set_is_speaking(self, value: bool) -> None:
-        with self._state_lock:
+        with self._speaking_lock:
             self._is_speaking = value
 
     def _get_interrupted(self) -> bool:
@@ -920,18 +948,85 @@ class JarvisLive:
 
     def _get_state(self) -> tuple[bool, bool, bool]:
         """Atomically get all three state flags."""
+        # Note: _is_speaking uses _speaking_lock, so we acquire both in order
         with self._state_lock:
-            return self._awake, self._is_speaking, self._interrupted
+            awake = self._awake
+            interrupted = self._interrupted
+        with self._speaking_lock:
+            speaking = self._is_speaking
+        return awake, speaking, interrupted
 
     def _set_state_atomic(self, awake: Optional[bool] = None, speaking: Optional[bool] = None, interrupted: Optional[bool] = None) -> None:
         """Atomically set multiple state flags."""
+        # Note: _is_speaking uses _speaking_lock, so we acquire both in order
         with self._state_lock:
             if awake is not None:
                 self._awake = awake
-            if speaking is not None:
-                self._is_speaking = speaking
             if interrupted is not None:
                 self._interrupted = interrupted
+        if speaking is not None:
+            with self._speaking_lock:
+                self._is_speaking = speaking
+
+    # ── Audio callback state accessors (for real-time audio thread) ────────────
+    def _get_audio_state(self) -> tuple[bool, bool, Any, bool, bool]:
+        """Atomically get audio callback state: (awake, wake_enabled, wake_detector, ptt_enabled, phone_active)."""
+        with self._audio_state_lock:
+            return (self._awake, self._wake_enabled, self._wake_detector,
+                    self._ptt_enabled, self._phone_active)
+
+    def _get_interrupt_state(self) -> tuple[Any, bool, Any, bool]:
+        """Atomically get interrupt manager state for callback."""
+        with self._audio_state_lock:
+            if self._interrupt_manager is None:
+                return (None, False, None, False)
+            return (self._interrupt_manager,
+                    self._interrupt_manager._tts_playing,
+                    self._interrupt_manager._detector,
+                    self._interrupt_manager._shared_mic_mode)
+
+    def _get_tail_state(self) -> tuple[float, Any]:
+        """Atomically get echo/tail state."""
+        with self._audio_state_lock:
+            return (self._tail_until, self._echo)
+
+    def _set_tail_until(self, value: float) -> None:
+        with self._audio_state_lock:
+            self._tail_until = value
+
+    def _get_session(self) -> tuple[Any, Any]:
+        """Atomically get session and out_queue."""
+        with self._session_lock:
+            return self.session, self.out_queue
+
+    # ── Lazy module accessors ───────────────────────────────────────────────────
+    @property
+    def _sd(self):
+        """Lazy-load sounddevice."""
+        if self._sd is None:
+            self._sd = _lazy_import("sounddevice")
+        return self._sd
+
+    @property
+    def _genai(self):
+        """Lazy-load google.genai."""
+        if self._genai is None:
+            self._genai = _lazy_import("google.genai")
+        return self._genai
+
+    @property
+    def _gtypes(self):
+        """Lazy-load google.genai.types."""
+        if self._gtypes is None:
+            self._gtypes = _lazy_import("google.genai", "types")
+        return self._gtypes
+
+    @property
+    def _registry(self):
+        """Lazy-load providers.registry."""
+        if self._registry is None:
+            self._registry = _lazy_import("providers.registry")
+        return self._registry
 
         # ── Speech coordination ─────────────────────────────────────────────────
         # Prevents multiple simultaneous voices by serializing speech requests.
@@ -960,13 +1055,16 @@ class JarvisLive:
         # switching microphone — started an empty session. "Unlimited sessions"
         # leaked through exactly this hole.
         #
-        # Deliberately in RAM only, never written to disk. Persisting it would
-        # make a fresh launch continue yesterday's conversation, which sounds
-        # appealing but breaks the session-summary flow: _save_session_summary
-        # runs at shutdown and the morning briefing pops it the next day. A
-        # conversation that never ends never produces a summary, and the
-        # "yesterday we talked about…" line silently disappears.
+        # Now persisted to disk (memory/long_term.json) to survive clean shutdowns
+        # and process restarts. The handle is cleared on invalid/expired handle
+        # errors so a fresh session starts automatically.
         self._resume_handle: str | None = None
+        # Load persisted resumption handle from previous session
+        try:
+            self._resume_handle = load_resumption_handle()
+        except Exception as e:
+            print(f"[JARVIS] Could not load resumption handle: {e}")
+            self._resume_handle = None
         self._turn_done_event: asyncio.Event | None = None
 
         # Circuit breakers for background tasks (prevent cascading failures)
@@ -1009,6 +1107,13 @@ class JarvisLive:
         # ── Persisted TTS volume (from mudar_volume) ────────────────────────────
         self._tts_volume = get_tts_volume()
 
+        # ── Lazy-loaded heavy modules (imported on first access) ──────────────────
+        self._sd = None          # sounddevice
+        self._np = np            # numpy (already loaded, kept for consistency)
+        self._genai = None       # google.genai
+        self._gtypes = None      # google.genai.types
+        self._registry = None    # providers.registry
+
         # ── Dedicated executors for different workload types ────────────────────
         # CPU-bound: RAM optimizer, heavy processing (limited workers)
         self._cpu_executor = concurrent.futures.ThreadPoolExecutor(
@@ -1034,6 +1139,9 @@ class JarvisLive:
         # ── Pre-allocated audio buffers (reused in callbacks to avoid GC pressure) ────
         self._mic_boosted_buffer = np.zeros(CHUNK_SIZE, dtype=np.int16)
         self._mic_float_buffer = np.zeros(CHUNK_SIZE, dtype=np.float32)
+        # Pre-allocated for voice interrupt feeding (shared mic mode)
+        self._vint_boosted_buffer = np.zeros(CHUNK_SIZE, dtype=np.int16)
+        self._vint_float_buffer = np.zeros(CHUNK_SIZE, dtype=np.float32)
 
         # ── Voice Interruption System ─────────────────────────────────────────
         # Allows user to interrupt assistant speech by saying "Ramma, para de falar"
@@ -1108,21 +1216,16 @@ class JarvisLive:
             self._interrupt_stt_ready = False
             self._interrupt_stt = None
 
-            def _init_interrupt_stt():
+            async def _init_interrupt_stt():
                 try:
                     if WhisperSTTNoVAD is not None:
                         self._interrupt_stt = WhisperSTTNoVAD({"model": "base", "backend": "local", "device": "cpu"})
                     else:
-                        from providers.stt_whisper import WhisperSTT
+                        # WhisperSTT already imported at module level
                         self._interrupt_stt = WhisperSTT({"model": "base", "backend": "local", "device": "cpu"})
-                    # Warm up synchronously (load model + one dummy transcription)
+                    # Warm up using public API (loads model + runs dummy transcription)
                     print("[VoiceInterrupt] Warming up Whisper STT...")
-                    # Ensure model is loaded (_load_blocking returns (model, time))
-                    self._interrupt_stt._model = self._interrupt_stt._load_blocking()[0]
-                    # Run one dummy transcription
-                    import numpy as np
-                    silence = np.zeros(1600, dtype=np.int16)  # 0.1s at 16kHz
-                    self._interrupt_stt._transcribe_blocking(silence)
+                    await self._interrupt_stt.warmup(log=lambda msg: print(f"[VoiceInterrupt] {msg}"))
                     self._interrupt_stt_ready = True
                     print("[VoiceInterrupt] [OK] Whisper STT warmed up and ready for interruptions")
                 except Exception as e:
@@ -1131,7 +1234,7 @@ class JarvisLive:
                     self._interrupt_stt_ready = False
 
             # threading already imported at module level
-            threading.Thread(target=_init_interrupt_stt, daemon=True, name="VoiceInterrupt-STT-Init").start()
+            threading.Thread(target=lambda: asyncio.run(_init_interrupt_stt()), daemon=True, name="VoiceInterrupt-STT-Init").start()
         except Exception as e:
             print(f"[VoiceInterrupt] [WARN] Not available: {e}")
             self._interrupt_manager = None
@@ -1374,10 +1477,9 @@ class JarvisLive:
         # Update voice interruption manager's microphone device
         if self._interrupt_manager:
             try:
-                from memory.config_manager import get_input_device
-                from core.audio_devices import resolve
+                # get_input_device and resolve already imported at module level
                 mic_name = get_input_device()
-                mic_dev = resolve(mic_name, "input")
+                mic_dev = audio_devices.resolve(mic_name, "input")
                 self._interrupt_manager.set_mic_device(mic_dev)
             except Exception as e:
                 print(f"[VoiceInterrupt] Failed to update mic device: {e}")
@@ -1400,10 +1502,9 @@ class JarvisLive:
         # Set microphone device if not already set
         if self._interrupt_manager._mic_device is None:
             try:
-                from memory.config_manager import get_input_device
-                from core.audio_devices import resolve
+                # get_input_device and resolve already imported at module level
                 mic_name = get_input_device()
-                mic_dev = resolve(mic_name, "input")
+                mic_dev = audio_devices.resolve(mic_name, "input")
                 self._interrupt_manager.set_mic_device(mic_dev)
                 print("[VINT] [DEVICE] Mic device set: {}".format(mic_name))
             except Exception as e:
@@ -1424,7 +1525,7 @@ class JarvisLive:
                     async def transcribe_no_vad(pcm, sample_rate=16000, language="", log=None):
                         # Temporarily disable VAD by calling _transcribe_blocking directly with vad_filter=False
                         await stt._ensure_model(log)
-                        import asyncio
+                        # asyncio already imported at module level
                         from core.providers import audio
                         samples = audio.to_float32(audio.resample(pcm, sample_rate, 16_000))
                         # Call _transcribe_blocking with VAD disabled
@@ -1452,12 +1553,12 @@ class JarvisLive:
                     if WhisperSTTNoVAD is not None:
                         stt = WhisperSTTNoVAD({"model": "base", "backend": "local", "device": "cpu"})
                     else:
-                        from providers.stt_whisper import WhisperSTT
+                        # WhisperSTT already imported at module level
                         stt = WhisperSTT({"model": "base", "backend": "local", "device": "cpu"})
                     self._interrupt_manager.set_stt_engine(stt)
             except Exception as e:
                 print("[VINT] [STT] [ERR] Could not set STT engine: {}".format(e))
-                import traceback
+                # traceback already imported at module level
                 traceback.print_exc()
                 return
         self._interrupt_manager.on_tts_start()
@@ -1698,10 +1799,9 @@ class JarvisLive:
         self.ui.write_log(f"ERR: {tool_name} — {short}")
         self.speak(f"Sir, {tool_name} encountered an error. {short}")
 
-    def _build_config(self) -> types.LiveConnectConfig:
-        from core.memoria_curta import carregar_estado
-
+    def _build_config(self):
         # Load customization from config
+        t = self._gtypes
         try:
             _cfg = json.loads(open(API_CONFIG_PATH, encoding="utf-8").read())
             self._asst_name = (_cfg.get("assistant_name") or "JARVIS").strip()
@@ -1826,21 +1926,21 @@ class JarvisLive:
             input_audio_transcription={},
             system_instruction="\n".join(parts),
             safety_settings=[
-                types.SafetySetting(
-                    category=types.HarmCategory.HARM_CATEGORY_HARASSMENT,
-                    threshold=types.HarmBlockThreshold.BLOCK_NONE,
+                t.SafetySetting(
+                    category=t.HarmCategory.HARM_CATEGORY_HARASSMENT,
+                    threshold=t.HarmBlockThreshold.BLOCK_NONE,
                 ),
-                types.SafetySetting(
-                    category=types.HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-                    threshold=types.HarmBlockThreshold.BLOCK_NONE,
+                t.SafetySetting(
+                    category=t.HarmCategory.HARM_CATEGORY_HATE_SPEECH,
+                    threshold=t.HarmBlockThreshold.BLOCK_NONE,
                 ),
-                types.SafetySetting(
-                    category=types.HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-                    threshold=types.HarmBlockThreshold.BLOCK_NONE,
+                t.SafetySetting(
+                    category=t.HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+                    threshold=t.HarmBlockThreshold.BLOCK_NONE,
                 ),
-                types.SafetySetting(
-                    category=types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
-                    threshold=types.HarmBlockThreshold.BLOCK_NONE,
+                t.SafetySetting(
+                    category=t.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+                    threshold=t.HarmBlockThreshold.BLOCK_NONE,
                 ),
             ],
             # strip_meta drops this project's own `tier` / `brief` keys, which
@@ -1858,15 +1958,15 @@ class JarvisLive:
             # Hand back the handle captured from the last session_resumption
             # update. `handle=None` is exactly the old behaviour (ask for
             # handles, start fresh), so the first connect of a run is unchanged.
-            session_resumption=types.SessionResumptionConfig(handle=self._resume_handle),
+            session_resumption=t.SessionResumptionConfig(handle=self._resume_handle),
             # Sliding-window compression: session never dies from a full context
             # window — JARVIS can stay in one conversation for hours
-            context_window_compression=types.ContextWindowCompressionConfig(
-                sliding_window=types.SlidingWindow(),
+            context_window_compression=t.ContextWindowCompressionConfig(
+                sliding_window=t.SlidingWindow(),
             ),
-            speech_config=types.SpeechConfig(
-                voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=get_voice())
+            speech_config=t.SpeechConfig(
+                voice_config=t.VoiceConfig(
+                    prebuilt_voice_config=t.PrebuiltVoiceConfig(voice_name=get_voice())
                 )
             ),
         )
@@ -1878,12 +1978,12 @@ class JarvisLive:
             #  To restore it on a 2.5 native-audio model, add back:
             #  cfg["enable_affective_dialog"] = True )
             if get_proactive_audio_enabled():
-                cfg["proactivity"] = types.ProactivityConfig(proactive_audio=True)
+                cfg["proactivity"] = t.ProactivityConfig(proactive_audio=True)
 
         if self._tuned_live:
             cfg.update(self._tuning_config())
 
-        return types.LiveConnectConfig(**cfg)
+        return t.LiveConnectConfig(**cfg)
 
     def _tuning_config(self) -> dict:
         """The optional knobs, kept apart so one bad field can be dropped wholesale.
@@ -1891,8 +1991,9 @@ class JarvisLive:
         Every one of these is a preview-API field. If a future model release
         stops accepting any of them the connection fails at setup, so the run
         loop turns `_tuned_live` off and reconnects on the plain config rather
-        than leaving the user with an assistant that will not start.
+        # than leaving the user with an assistant that will not start.
         """
+        t = self._gtypes
         out: dict = {}
 
         # How long the server waits through a pause before deciding your turn is
@@ -1901,19 +2002,19 @@ class JarvisLive:
         # it is necessarily cautious.
         turn = get_turn_tuning()
         if turn.get("enabled", True):
-            detect = types.AutomaticActivityDetection(
+            detect = t.AutomaticActivityDetection(
                 silence_duration_ms=turn["silence_ms"],
                 prefix_padding_ms=turn["prefix_ms"],
             )
             if turn["end_sensitivity"] == "high":
-                detect.end_of_speech_sensitivity = types.EndSensitivity.END_SENSITIVITY_HIGH
+                detect.end_of_speech_sensitivity = t.EndSensitivity.END_SENSITIVITY_HIGH
             elif turn["end_sensitivity"] == "low":
-                detect.end_of_speech_sensitivity = types.EndSensitivity.END_SENSITIVITY_LOW
+                detect.end_of_speech_sensitivity = t.EndSensitivity.END_SENSITIVITY_LOW
             if turn["start_sensitivity"] == "high":
-                detect.start_of_speech_sensitivity = types.StartSensitivity.START_SENSITIVITY_HIGH
+                detect.start_of_speech_sensitivity = t.StartSensitivity.START_SENSITIVITY_HIGH
             elif turn["start_sensitivity"] == "low":
-                detect.start_of_speech_sensitivity = types.StartSensitivity.START_SENSITIVITY_LOW
-            out["realtime_input_config"] = types.RealtimeInputConfig(
+                detect.start_of_speech_sensitivity = t.StartSensitivity.START_SENSITIVITY_LOW
+            out["realtime_input_config"] = t.RealtimeInputConfig(
                 automatic_activity_detection=detect
             )
 
@@ -1923,9 +2024,9 @@ class JarvisLive:
         res = get_media_resolution()
         if res != "default":
             out["media_resolution"] = {
-                "low": types.MediaResolution.MEDIA_RESOLUTION_LOW,
-                "medium": types.MediaResolution.MEDIA_RESOLUTION_MEDIUM,
-                "high": types.MediaResolution.MEDIA_RESOLUTION_HIGH,
+                "low": t.MediaResolution.MEDIA_RESOLUTION_LOW,
+                "medium": t.MediaResolution.MEDIA_RESOLUTION_MEDIUM,
+                "high": t.MediaResolution.MEDIA_RESOLUTION_HIGH,
             }[res]
 
         # Thinking is left at the server default deliberately. Forcing the budget
@@ -1935,11 +2036,12 @@ class JarvisLive:
         # way for a future release to behave differently. Set "thinking_enabled"
         # in config/api_keys.json to true to let it reason instead.
         if get_thinking_enabled():
-            out["thinking_config"] = types.ThinkingConfig(thinking_budget=-1)
+            out["thinking_config"] = t.ThinkingConfig(thinking_budget=-1)
 
         return out
 
-    async def _execute_tool(self, fc) -> types.FunctionResponse:
+    async def _execute_tool(self, fc):
+        t = self._gtypes
         name = fc.name
         args = dict(fc.args or {})
 
@@ -1955,7 +2057,7 @@ class JarvisLive:
                 print(f"[Memory] [SAVE] save_memory: {category}/{key} = {value}")
             if not self.ui.muted:
                 self.ui.set_state("LISTENING")
-            return types.FunctionResponse(
+            return t.FunctionResponse(
                 id=fc.id, name=name, response={"result": "ok", "silent": True}
             )
 
@@ -2058,8 +2160,6 @@ class JarvisLive:
                     # --- SALVA O ESTADO ANTES DE GERAR O RESUMO E LIMPAR ---
                     if self._session_log:
                         try:
-                            from core.memoria_curta import flush
-
                             flush()
                         except Exception:
                             pass
@@ -2140,10 +2240,9 @@ class JarvisLive:
 
                     # ── Cognitive Pipeline: Verify web_search results ──────────────────
                     try:
-                        # Use stored assessment from user message if available, else compute fresh
-                        assessment = getattr(self, '_last_assessment', None)
-                        if assessment is None:
-                            assessment = assess_confidence(_query, has_memory=True, has_tools=True)
+                        # Compute fresh assessment at tool execution time (not from user message)
+                        # because the web_search may execute minutes after the user's query
+                        assessment = assess_confidence(_query, has_memory=True, has_tools=True)
                         if assessment.needs_verification:
                             # Run verification pipeline
                             report = await verify_claims(
@@ -2222,12 +2321,13 @@ class JarvisLive:
         _extra: dict[str, Any] = {}
         if _sched_str:
             try:
-                _extra["scheduling"] = types.FunctionResponseScheduling(_sched_str)
+                _extra["scheduling"] = t.FunctionResponseScheduling(_sched_str)
             except ValueError:
                 pass  # ignore invalid scheduling value
-        return types.FunctionResponse(id=fc.id, name=name, response={"result": result}, **_extra)
+        return t.FunctionResponse(id=fc.id, name=name, response={"result": result}, **_extra)
 
     async def _send_realtime(self):
+        t = self._gtypes
         out_queue = self.out_queue
         session = self.session
         assert out_queue is not None and session is not None
@@ -2240,7 +2340,7 @@ class JarvisLive:
             # are {"data": <bytes>, "mime_type": <str>} from _listen_audio and
             # the phone relay.
             await session.send_realtime_input(
-                audio=types.Blob(
+                audio=t.Blob(
                     data=msg["data"],
                     mime_type=msg.get("mime_type", "audio/pcm"),
                 )
@@ -2259,16 +2359,20 @@ class JarvisLive:
             #    Mic closed until "Hey Jarvis" detected. Audio fed to detector only.
             # 2. wake_word_enabled=False: mic ALWAYS OPEN. Live receives all audio.
             #    Wake/sleep handled by transcript analysis (_is_wake_command / _is_sleep_command).
-            if not self._awake:
-                if self._wake_enabled:
+
+            # Get audio state atomically
+            awake, wake_enabled, wake_detector, ptt_enabled, phone_active = self._get_audio_state()
+
+            if not awake:
+                if wake_enabled:
                     # Mode 1: local detector gate - feed detector, don't stream to Live
-                    det = self._wake_detector
-                    if det is not None:
-                        det.feed(indata)
+                    if wake_detector is not None:
+                        wake_detector.feed(indata)
                     return
                 # Mode 2: no local detector - fall through to normal checks
                 # (will stream to Live so it can hear wake command via transcript)
 
+            # Get speaking state
             with self._speaking_lock:
                 jarvis_speaking = self._is_speaking
 
@@ -2277,34 +2381,29 @@ class JarvisLive:
             # so user can say "Ramma, para de falar" to interrupt.
             if jarvis_speaking:
                 # Feed voice interrupt detector (shared mic mode) with BOOSTED audio
-                if self._interrupt_manager and self._interrupt_manager.is_active:
+                interrupt_manager, tts_playing, detector, shared_mic_mode = self._get_interrupt_state()
+                if interrupt_manager and interrupt_manager.is_active:
                     try:
                         # Reuse pre-allocated buffers to avoid GC pressure
-                        boosted = self._mic_boosted_buffer
-                        float_buf = self._mic_float_buffer
+                        boosted = self._vint_boosted_buffer
+                        float_buf = self._vint_float_buffer
                         np.multiply(indata, MIC_GAIN, out=float_buf)
                         np.clip(float_buf, -32768, 32767, out=float_buf)
-                        boosted[:] = float_buf.astype(np.int16)
+                        boosted[:] = float_buf.astype(np.int16, copy=False)
                         # [VINT] Debug: feeding interrupt detector
                         rms = float(np.sqrt(np.mean(float_buf ** 2)) / 32768.0)
+                        det_running = detector._running if detector else None
                         print("[VINT] [MIC] feed: speaking=True, active=True, rms={:.4f}, tts_playing={}, det_running={}, shared_mic={}".format(
-                            rms,
-                            self._interrupt_manager._tts_playing,
-                            self._interrupt_manager._detector._running if self._interrupt_manager._detector else None,
-                            self._interrupt_manager._shared_mic_mode))
-                        self._interrupt_manager.feed(boosted)
+                            rms, tts_playing, det_running, shared_mic_mode))
+                        interrupt_manager.feed(boosted)
                     except Exception as e:
                         print("[VINT] [ERR] feed exception: {}".format(e))
                 else:
                     # [VINT] Debug: why not feeding
-                    active = self._interrupt_manager.is_active if self._interrupt_manager else None
-                    tts_playing = self._interrupt_manager._tts_playing if self._interrupt_manager else None
-                    det_exists = self._interrupt_manager._detector is not None if self._interrupt_manager else None
-                    det_running = self._interrupt_manager._detector._running if (self._interrupt_manager and self._interrupt_manager._detector) else None
-                    shared_mic = self._interrupt_manager._shared_mic_mode if self._interrupt_manager else None
+                    active = interrupt_manager.is_active if interrupt_manager else None
                     print("[VINT] [MIC] feed SKIPPED: speaking={}, manager={}, active={}, tts_playing={}, det_exists={}, det_running={}, shared_mic={}".format(
-                        jarvis_speaking, self._interrupt_manager is not None, active,
-                        tts_playing, det_exists, det_running, shared_mic))
+                        jarvis_speaking, interrupt_manager is not None, active,
+                        tts_playing, detector is not None, det_running, shared_mic_mode))
                 return
 
             # [VINT] Debug: mic active, not speaking, streaming to Live
@@ -2319,32 +2418,36 @@ class JarvisLive:
             # it was addressed, and answers its own last sentence. The microphone
             # stays OPEN — the guard only drops blocks that are our own voice, so
             # replying the instant it stops still works.
-            if self._tail_active():
+            tail_until, echo = self._get_tail_state()
+            if tail_until > time.monotonic():  # tail active
                 try:
-                    if not self._echo.is_user_speech(indata, SEND_SAMPLE_RATE, _pcm_level(indata)):
+                    if not echo.is_user_speech(indata, SEND_SAMPLE_RATE, _pcm_level(indata)):
                         return
-                    self._tail_until = 0.0  # a real voice ends the tail early
+                    self._set_tail_until(0.0)  # a real voice ends the tail early
                 except Exception:
                     return
-            elif self._echo._hist:
-                self._echo.reset()
+            elif echo._hist:
+                echo.reset()
 
             # ── Push-to-talk ─────────────────────────────────────────────────
-            if self._ptt_enabled and not self._ptt_held:
+            if ptt_enabled and not self._ptt_held:  # _ptt_held is set from main thread only
                 return
 
             # ── Stream to Live (all checks passed) ───────────────────────────
-            if not self.ui.muted and not self._phone_active:
+            if not self.ui.muted and not phone_active:
                 # Aplica ganho de microfone (software boost) - reuse pre-allocated buffer
                 boosted = self._mic_boosted_buffer
                 float_buf = self._mic_float_buffer
                 np.multiply(indata, MIC_GAIN, out=float_buf)
                 np.clip(float_buf, -32768, 32767, out=float_buf)
-                boosted[:] = float_buf.astype(np.int16)
+                boosted[:] = float_buf.astype(np.int16, copy=False)
                 data = boosted.tobytes()
-                loop.call_soon_threadsafe(
-                    out_queue.put_nowait, {"data": data, "mime_type": "audio/pcm"}
-                )
+                # Get session and queue atomically
+                session, queue = self._get_session()
+                if session and queue:
+                    loop.call_soon_threadsafe(
+                        queue.put_nowait, {"data": data, "mime_type": "audio/pcm"}
+                    )
                 # Feed the live mic level to the HUD so the waveform reacts to
                 # the user's actual voice while listening. Purely cosmetic — any
                 # failure here must never disturb the mic.
@@ -2354,6 +2457,7 @@ class JarvisLive:
                     pass
 
         try:
+            sd = self._sd
 
             def _open_mic(dev):
                 return sd.InputStream(
@@ -2454,10 +2558,19 @@ class JarvisLive:
             while True:
                 async for response in session.receive():  # type: ignore[union-attr]
                     _recv_counter += 1
-                    # Quick GC every 50 server responses to prevent memory creep during long sessions
+                    # Quick GC every 50 server responses, but only if memory pressure is high
+                    # This avoids unnecessary GC cycles that can cause latency spikes
                     if _recv_counter >= 50:
                         _recv_counter = 0
-                        gc.collect(0)
+                        # Only collect gen0 if memory usage is above threshold
+                        try:
+                            import psutil
+                            process = psutil.Process()
+                            mem_mb = process.memory_info().rss / 1024 / 1024
+                            if mem_mb > 500:  # Only GC if using more than 500MB
+                                gc.collect(0)
+                        except Exception:
+                            gc.collect(0)  # Fallback if psutil not available
                     # Anything at all from the server proves the return path is
                     # alive, so the stall clock stops here rather than in any of
                     # the branches below — a tool call, a transcript or a bare
@@ -2548,8 +2661,7 @@ class JarvisLive:
                                 # Salva estado na memória curta
                                 self._session_log = self._session_log[-40:]
                                 try:
-                                    from core.memoria_curta import salvar_estado
-
+                                    # salvar_estado already imported at module level
                                     salvar_estado(self._session_log)
                                 except Exception:
                                     pass
@@ -2616,8 +2728,7 @@ class JarvisLive:
                                 # Salva estado na memória curta
                                 self._session_log = self._session_log[-40:]
                                 try:
-                                    from core.memoria_curta import salvar_estado
-
+                                    # salvar_estado already imported at module level
                                     salvar_estado(self._session_log)
                                 except Exception:
                                     pass
@@ -2708,6 +2819,7 @@ class JarvisLive:
             _spk_dev = audio_devices.resolve(_spk_name, "output")
             if _spk_dev is not None:
                 print(f"[JARVIS] [AUDIO] Output device: {_spk_name}")
+            sd = self._sd
 
             def _open_spk(dev):
                 st = sd.RawOutputStream(
@@ -2791,6 +2903,7 @@ class JarvisLive:
 
                     # Drive HUD waveform and avatar mouth
                     try:
+                        # Single numpy conversion - reuse for both visemes and volume
                         pcm = np.frombuffer(bytes(batch), dtype=np.int16)
 
                         now = time.time()
@@ -2821,14 +2934,10 @@ class JarvisLive:
                         pass
 
                     # Apply TTS volume (persisted setting from mudar_volume)
+                    # Reuse pcm from visualization block above to avoid redundant conversion
                     if self._tts_volume != 1.0:
-                        # Reuse pcm from visualization block above to avoid redundant conversion
-                        if 'pcm' in locals():
-                            pcm_arr = pcm
-                        else:
-                            pcm_arr = np.frombuffer(bytes(batch), dtype=np.int16)
-                        pcm_arr = np.clip(pcm_arr * self._tts_volume, -32768, 32767).astype(np.int16)
-                        batch = pcm_arr.tobytes()
+                        pcm = np.clip(pcm * self._tts_volume, -32768, 32767).astype(np.int16, copy=False)
+                        batch = pcm.tobytes()
 
                     try:
                         await asyncio.to_thread(stream.write, bytes(batch))
@@ -3348,8 +3457,6 @@ class JarvisLive:
     # before any of this existed.
     def _engine_mode(self) -> str:
         try:
-            from memory.config_manager import get_provider_mode
-
             return get_provider_mode()
         except Exception:
             return "gemini"
@@ -3366,17 +3473,15 @@ class JarvisLive:
         if self._engine_mode() != "pipeline":
             return None
         try:
-            from memory.config_manager import get_pipeline, get_provider_config
-            from providers import registry
-
+            # get_pipeline, get_provider_config already imported at module level
             pipe = get_pipeline()
             llm_id = str(pipe.get("llm") or "").strip()
             if not llm_id:
                 raise RuntimeError("no language model is chosen")
-            missing = registry.missing_fields(llm_id, get_provider_config(llm_id))
+            missing = self._registry.missing_fields(llm_id, get_provider_config(llm_id))
             if missing:
                 raise RuntimeError(f"{llm_id} needs: {', '.join(missing)}")
-            llm = registry.build(llm_id, get_provider_config(llm_id))
+            llm = self._registry.build(llm_id, get_provider_config(llm_id))
 
             # Ask the model whether it can see, once, and remember the answer.
             #
@@ -3386,7 +3491,6 @@ class JarvisLive:
             # vision model with its eyes switched off — silently, and for every
             # session. Measured once per model, in about a second, then read
             # from the settings for ever after.
-            from memory.config_manager import save_provider_config
 
             ensure = getattr(llm, "ensure_vision_known", None)
             if ensure is not None:
@@ -3421,7 +3525,7 @@ class JarvisLive:
 
         def _discover():
             from core.action_loader import discover_actions
-            from core.plugin_loader import discover_plugins
+            # discover_plugins already imported at module level
 
             # File-backed tools: every actions/*.py with a TOOL dict, discovered the
             # same way plugins are. Reserved names = the inline tools above, so an
@@ -3473,7 +3577,8 @@ class JarvisLive:
         client being rebuilt on every reconnect.
         """
         if self._engine_caps is None:
-            from google.genai import types as gtypes
+            genai = self._genai
+            gtypes = self._gtypes
             client = genai.Client(
                 api_key=_get_api_key(),
                 http_options=gtypes.HttpOptions(
@@ -3492,8 +3597,7 @@ class JarvisLive:
                 await cm.__aexit__(None, None, None)
             return
 
-        from memory.config_manager import get_pipeline, get_provider_config
-        from providers import registry
+        # get_pipeline, get_provider_config already imported at module level
         from providers.engine_pipeline import PipelineEngine
 
         pipe = get_pipeline()
@@ -3507,7 +3611,7 @@ class JarvisLive:
             # console the user may not be watching.
             cfg = dict(get_provider_config(pid))
             cfg["log"] = self.ui.write_log
-            provider = registry.build(pid, cfg)
+            provider = self._registry.build(pid, cfg)
             # Wrap TTS provider with voice interruption support
             if slot == "tts" and self._interrupt_manager:
                 try:
@@ -3681,8 +3785,7 @@ class JarvisLive:
                     if not self._platform_notes_shown:
                         self._platform_notes_shown = True
                         try:
-                            from core import platform_support
-
+                            # platform_support already imported at module level
                             for _line in platform_support.describe_for_user(
                                 platform_support.detect()
                             ):
@@ -3754,6 +3857,7 @@ class JarvisLive:
                         # A deliberate clean slate (voice change) — drop the
                         # handle so the next connect really does start empty.
                         self._resume_handle = None
+                        clear_resumption_handle()
                     self._conn_backoff = 0
                     continue
 
@@ -3772,6 +3876,7 @@ class JarvisLive:
                     print("[JARVIS] [LINK] Resumption handle rejected — starting a fresh session")
                     self.ui.write_log("SYS: Could not restore the conversation — starting fresh.")
                     self._resume_handle = None
+                    clear_resumption_handle()
                     self._conn_backoff = 0
                     continue
 
@@ -3871,8 +3976,7 @@ class JarvisLive:
                 # --- SALVA O ESTADO ATUAL NA MEMÓRIA FANTASMA ---
                 if self._session_log:
                     try:
-                        from core.memoria_curta import salvar_estado
-
+                        # salvar_estado already imported at module level
                         salvar_estado(self._session_log)
                     except Exception:
                         pass
@@ -3880,6 +3984,13 @@ class JarvisLive:
                 # Only save if there was a real conversation (≥3 turns)
                 if len(self._session_log) >= 3:
                     asyncio.create_task(self._save_session_summary())
+
+                # Persist the resumption handle for next launch (clean shutdown)
+                # This allows the conversation to continue seamlessly after restart
+                try:
+                    save_resumption_handle(self._resume_handle)
+                except Exception as e:
+                    print(f"[JARVIS] Could not save resumption handle: {e}")
 
                 # Aggressive memory cleanup between sessions
                 gc.collect(0)
@@ -3902,6 +4013,10 @@ class JarvisLive:
 
 
 def main():
+    # Apply Windows subprocess patch and UTF-8 console config early
+    _apply_windows_subprocess_patch()
+    _configure_console_utf8()
+
     ui = JarvisUI("face.png")
 
     # Install git guard hook on startup to protect intimate/sensitive data
@@ -3925,7 +4040,7 @@ def main():
             print("\n🔴 Shutting down...")
         except Exception as e:
             print(f"[MAIN] run() crashed: {e}")
-            import traceback
+            # traceback already imported at module level
             traceback.print_exc()
         finally:
             # Clean up executors on exit

@@ -9,7 +9,6 @@ Falls back to keyword search if embeddings unavailable.
 from __future__ import annotations
 
 import json
-import pickle
 import re
 import time
 from dataclasses import dataclass, field
@@ -17,7 +16,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-import numpy as np
+# Lazy imports for heavy modules
+from core.lazyimport import LazyModule, installed
+
+_NUMPY = installed("numpy")
+_SENTENCE_TRANSFORMERS = installed("sentence_transformers")
+
+numpy = LazyModule("numpy") if _NUMPY else None
+sentence_transformers = LazyModule("sentence_transformers") if _SENTENCE_TRANSFORMERS else None
 
 from memory.memory_manager import load_memory, _get_cached_memory
 
@@ -43,7 +49,7 @@ class SemanticEntry:
     category: str
     key: str
     text: str                  # Searchable text (value + context)
-    embedding: np.ndarray      # Vector embedding
+    embedding: numpy.ndarray      # Vector embedding
     metadata: dict = field(default_factory=dict)
     timestamp: str = field(default_factory=lambda: datetime.now().isoformat())
 
@@ -70,6 +76,8 @@ def _get_model():
     global _model
     if _model is None:
         try:
+            if not sentence_transformers:
+                raise ImportError("sentence_transformers not installed")
             from sentence_transformers import SentenceTransformer
             _model = SentenceTransformer(EMBEDDING_MODEL, device='cpu')
             print(f"[SemanticMemory] Loaded model: {EMBEDDING_MODEL}")
@@ -79,14 +87,14 @@ def _get_model():
     return _model if _model is not False else None
 
 
-def _get_embedding(text: str) -> Optional[np.ndarray]:
+def _get_embedding(text: str) -> Optional[numpy.ndarray]:
     """Get embedding for text, or None if unavailable."""
     model = _get_model()
     if model is None:
         return None
     try:
         emb = model.encode(text, convert_to_numpy=True, normalize_embeddings=True)
-        return emb.astype(np.float32)
+        return emb.astype(numpy.float32)
     except Exception as e:
         print(f"[SemanticMemory] Embedding failed: {e}")
         return None
@@ -134,7 +142,7 @@ def _build_index() -> dict[str, SemanticEntry]:
 def _save_index(index: dict[str, SemanticEntry]) -> None:
     """Persist index to disk."""
     try:
-        # Save embeddings as pickle (efficient for numpy)
+        # Save embeddings using numpy's native format (secure, efficient)
         embeddings = {eid: entry.embedding for eid, entry in index.items()}
         meta = {
             "version": VERSION,
@@ -154,8 +162,9 @@ def _save_index(index: dict[str, SemanticEntry]) -> None:
             }
         }
 
+        # Use numpy.savez_compressed for secure, efficient storage
         with open(INDEX_FILE, "wb") as f:
-            pickle.dump(embeddings, f)
+            numpy.savez_compressed(f, **embeddings)
         with open(META_FILE, "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=2)
 
@@ -172,7 +181,8 @@ def _load_index() -> dict[str, SemanticEntry]:
 
     try:
         with open(INDEX_FILE, "rb") as f:
-            embeddings = pickle.load(f)
+            data = numpy.load(f, allow_pickle=False)
+            embeddings = {k: data[k] for k in data.files}
         with open(META_FILE, "r", encoding="utf-8") as f:
             meta = json.load(f)
 
@@ -190,7 +200,7 @@ def _load_index() -> dict[str, SemanticEntry]:
                 category=m["category"],
                 key=m["key"],
                 text=m["text"],
-                embedding=emb.astype(np.float32),
+                embedding=emb.astype(numpy.float32),
                 metadata=m["metadata"],
                 timestamp=m["timestamp"]
             )
@@ -236,9 +246,9 @@ def rebuild_index() -> int:
 
 # ─── Search ──────────────────────────────────────────────────────────────────────
 
-def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
+def cosine_similarity(a: numpy.ndarray, b: numpy.ndarray) -> float:
     """Cosine similarity between normalized vectors."""
-    return float(np.dot(a, b))
+    return float(numpy.dot(a, b))
 
 
 def semantic_search(query: str, top_k: int = 5, min_score: float = 0.3) -> list[SearchResult]:

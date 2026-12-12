@@ -20,14 +20,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import AsyncIterator, Callable, Optional
 
-import numpy as np
+# Lazy imports for heavy modules
+from core.lazyimport import LazyModule, installed
 
-# Sounddevice for mic access (already a dependency)
-try:
-    import sounddevice as sd
-    _SD_AVAILABLE = True
-except Exception:
-    _SD_AVAILABLE = False
+_NUMPY = installed("numpy")
+_SOUNDDEVICE = installed("sounddevice")
+
+numpy = LazyModule("numpy") if _NUMPY else None
+sounddevice = LazyModule("sounddevice") if _SOUNDDEVICE else None
 
 # webrtcvad for VAD mode (optional)
 try:
@@ -36,6 +36,9 @@ try:
 except Exception:
     _VAD_AVAILABLE = False
     webrtcvad = None  # type: ignore
+
+_SD_AVAILABLE = _SOUNDDEVICE
+sd = sounddevice
 
 
 # ─── Configuration ──────────────────────────────────────────────────────────
@@ -100,7 +103,7 @@ class SpeechDetector:
     Runs in a dedicated thread, calls callback when speech segment detected.
     """
 
-    def __init__(self, config: InterruptConfig, on_speech_segment: Callable[[np.ndarray], None], shared_mic_mode: bool = False):
+    def __init__(self, config: InterruptConfig, on_speech_segment: Callable[[numpy.ndarray], None], shared_mic_mode: bool = False):
         if not _SD_AVAILABLE:
             raise RuntimeError("sounddevice not available")
 
@@ -120,7 +123,7 @@ class SpeechDetector:
         self._silence_frames = 0
         self._speech_start_time: Optional[float] = None
         self._recording = False
-        self._recorded_frames: list[np.ndarray] = []
+        self._recorded_frames: list[numpy.ndarray] = []
 
     def start(self, device: Optional[int] = None) -> bool:
         if self._running:
@@ -214,10 +217,10 @@ class SpeechDetector:
 
         # Apply gain boost
         if self._config.mic_gain != 1.0:
-            indata = np.clip(indata * self._config.mic_gain, -32768, 32767).astype(np.int16)
+            indata = numpy.clip(indata * self._config.mic_gain, -32768, 32767).astype(numpy.int16)
 
         # Quick RMS check
-        rms = np.sqrt(np.mean(indata.astype(np.float32) ** 2)) / 32768.0
+        rms = numpy.sqrt(numpy.mean(indata.astype(numpy.float32) ** 2)) / 32768.0
         if rms < self._config.min_rms_threshold:
             self._process_vad_result(False, indata)
             return
@@ -235,7 +238,7 @@ class SpeechDetector:
 
         self._process_vad_result(is_speech, indata)
 
-    def _process_vad_result(self, is_speech: bool, frame: np.ndarray):
+    def _process_vad_result(self, is_speech: bool, frame: numpy.ndarray):
         """Process VAD result, manage recording state."""
         now = time.monotonic()
 
@@ -292,7 +295,7 @@ class SpeechDetector:
                 return
 
             # Concatenate frames
-            audio = np.concatenate(self._recorded_frames, axis=0)
+            audio = numpy.concatenate(self._recorded_frames, axis=0)
             duration = len(audio) / self._config.sample_rate
             print("[VINT] [STT] Recorded {:.1f}s, sending for STT...".format(duration))
 
@@ -312,7 +315,7 @@ class SpeechDetector:
             self._silence_frames = 0
             self._speech_start_time = None
 
-    def feed(self, indata: np.ndarray) -> None:
+    def feed(self, indata: numpy.ndarray) -> None:
         """
         Feed audio data from external source (e.g., main mic callback).
         This allows sharing the microphone stream instead of opening a separate one.
@@ -324,10 +327,10 @@ class SpeechDetector:
 
         # Apply gain boost
         if self._config.mic_gain != 1.0:
-            indata = np.clip(indata * self._config.mic_gain, -32768, 32767).astype(np.int16)
+            indata = numpy.clip(indata * self._config.mic_gain, -32768, 32767).astype(numpy.int16)
 
         # Quick RMS check
-        rms = np.sqrt(np.mean(indata.astype(np.float32) ** 2)) / 32768.0
+        rms = numpy.sqrt(numpy.mean(indata.astype(numpy.float32) ** 2)) / 32768.0
         if rms < self._config.min_rms_threshold:
             self._process_vad_result(False, indata)
             return
@@ -444,7 +447,7 @@ class InterruptionManager:
             print("[VINT] [MANAGER] [WARN] No STT engine set. Call set_stt_engine() first.")
             return
 
-        def on_speech_segment(audio: np.ndarray):
+        def on_speech_segment(audio: numpy.ndarray):
             """Called from audio thread when speech segment recorded."""
             # Prevent concurrent STT processing - use atomic check-and-set
             with self._lock:
@@ -484,7 +487,7 @@ class InterruptionManager:
             else:
                 print("[VINT] [MANAGER] [ERR] Failed to start speech detector")
 
-    def feed(self, indata: np.ndarray) -> None:
+    def feed(self, indata: numpy.ndarray) -> None:
         """Feed audio data from external source (e.g., main mic callback).
         Called from the audio thread - must be fast."""
         # Quick check without lock for hot path
@@ -497,7 +500,7 @@ class InterruptionManager:
                 return
             detector = self._detector
 
-        rms = float(np.sqrt(np.mean(indata.astype(np.float32) ** 2)) / 32768.0)
+        rms = float(numpy.sqrt(numpy.mean(indata.astype(numpy.float32) ** 2)) / 32768.0)
         detector.feed(indata)
 
     def set_shared_mic_mode(self, enabled: bool) -> None:
@@ -506,16 +509,16 @@ class InterruptionManager:
         audio to be fed via feed() from the main microphone callback."""
         self._shared_mic_mode = enabled
 
-    def _process_speech_segment(self, audio: np.ndarray):
+    def _process_speech_segment(self, audio: numpy.ndarray):
         """Run STT on recorded audio and check for interruption phrase."""
         try:
             # Convert to int16 bytes (16-bit PCM) for STT
             # Audio from sounddevice callback with dtype="int16" is already int16
-            if audio.dtype == np.int16:
+            if audio.dtype == numpy.int16:
                 audio_bytes = audio.tobytes()
             else:
                 # Float32 [-1, 1] -> int16
-                audio_bytes = (audio * 32767).astype(np.int16).tobytes()
+                audio_bytes = (audio * 32767).astype(numpy.int16).tobytes()
 
             print("[VINT] [STT] Processing {:.1f}s audio ({} bytes), sample_rate={}".format(
                 len(audio) / self._config.sample_rate, len(audio_bytes), self._config.sample_rate))
@@ -523,21 +526,19 @@ class InterruptionManager:
             # Run STT (blocking call, runs in background thread)
             transcript = ""
             if hasattr(self._stt_engine, 'transcribe'):
-                # WhisperSTT - transcribe is async, run in new event loop
-                import asyncio
+                # WhisperSTT - transcribe is async, use shared event loop
                 print("[VINT] [STT] Calling WhisperSTT.transcribe()...")
                 try:
-                    loop = asyncio.new_event_loop()
-                    asyncio.set_event_loop(loop)
+                    loop = _get_stt_loop()
                     # WhisperSTT.transcribe expects bytes and sample_rate
-                    transcript = loop.run_until_complete(
-                        self._stt_engine.transcribe(audio_bytes, sample_rate=self._config.sample_rate)
+                    future = asyncio.run_coroutine_threadsafe(
+                        self._stt_engine.transcribe(audio_bytes, sample_rate=self._config.sample_rate),
+                        loop
                     )
-                    loop.close()
+                    transcript = future.result(timeout=10.0)
                     print("[VINT] [STT] WhisperSTT.transcribe() returned")
                 except Exception as e:
                     print("[VINT] [STT] [ERR] WhisperSTT error: {}".format(e))
-                    import traceback
                     traceback.print_exc()
             elif hasattr(self._stt_engine, 'process_chunk'):
                 # VoskSTT - need to feed chunks
@@ -578,17 +579,14 @@ class InterruptionManager:
 
         except Exception as e:
             print("[VINT] [STT] [ERR] STT processing error: {}".format(e))
-            import traceback
             traceback.print_exc()
         finally:
             # Clean up thread tracking and reset processing flag
             with self._lock:
                 self._processing = False
-                # Remove finished thread from tracking
+                # Remove finished threads from tracking (keep only alive)
                 current_thread = threading.current_thread()
-                self._stt_threads = [t for t in self._stt_threads if t.is_alive() or t is current_thread]
-                if current_thread in self._stt_threads:
-                    self._stt_threads.remove(current_thread)
+                self._stt_threads = [t for t in self._stt_threads if t.is_alive()]
 
     def _start_vad_mode(self) -> None:
         """Start legacy VAD-only mode (immediate interrupt on any speech)."""
@@ -597,7 +595,7 @@ class InterruptionManager:
             return
 
         # Reuse SpeechDetector but with immediate callback
-        def on_speech_segment(audio: np.ndarray):
+        def on_speech_segment(audio: numpy.ndarray):
             print("[VoiceInterrupt] [SPEECH] Speech detected (VAD mode) - interrupting!")
             self._trigger_interrupt()
 
@@ -681,6 +679,31 @@ def wrap_tts_with_interrupt(tts_provider, interrupt_manager: InterruptionManager
     return tts_provider
 
 
+# ─── Shared event loop for STT processing ────────────────────────────────────
+_stt_loop: Optional[asyncio.AbstractEventLoop] = None
+_stt_loop_thread: Optional[threading.Thread] = None
+_stt_loop_ready = threading.Event()
+
+
+def _get_stt_loop() -> asyncio.AbstractEventLoop:
+    """Get or create a dedicated event loop for STT processing."""
+    global _stt_loop, _stt_loop_thread
+    if _stt_loop is not None and not _stt_loop.is_closed():
+        return _stt_loop
+
+    def _run_loop():
+        global _stt_loop
+        _stt_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(_stt_loop)
+        _stt_loop_ready.set()
+        _stt_loop.run_forever()
+
+    _stt_loop_thread = threading.Thread(target=_run_loop, daemon=True, name="STT-EventLoop")
+    _stt_loop_thread.start()
+    _stt_loop_ready.wait(timeout=5.0)
+    return _stt_loop
+
+
 # ─── Global instance ────────────────────────────────────────────────────────
 _interrupt_manager: Optional[InterruptionManager] = None
 
@@ -696,11 +719,16 @@ def init_voice_interrupt(config: Optional[InterruptConfig] = None, stt_engine=No
     """Initialize the global interruption manager with custom config and STT engine."""
     global _interrupt_manager
     _interrupt_manager = InterruptionManager(config, stt_engine)
+    # Ensure STT loop is started
+    _get_stt_loop()
     return _interrupt_manager
 
 
 def shutdown_voice_interrupt() -> None:
-    global _interrupt_manager
+    global _interrupt_manager, _stt_loop
     if _interrupt_manager:
         _interrupt_manager.on_tts_stop()
         _interrupt_manager = None
+    if _stt_loop is not None and not _stt_loop.is_closed():
+        _stt_loop.call_soon_threadsafe(_stt_loop.stop)
+        _stt_loop = None

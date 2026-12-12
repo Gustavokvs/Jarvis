@@ -13,31 +13,42 @@ Install deps:  pip install fastapi "uvicorn[standard]" cryptography
 
 import asyncio
 import base64
+import datetime
 import hashlib
+import ipaddress
+import json
+import os
 import re
 import secrets
 import socket
 import string
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-_DEPS_OK = False
-try:
-    from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
+if TYPE_CHECKING:
+    from fastapi import FastAPI, Request, UploadFile, File as FastAPIFile, WebSocket, WebSocketDisconnect
     from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
-    import uvicorn
-    _DEPS_OK = True
-except ImportError:
-    pass
+else:
+    # Lazy imports for heavy modules (only loaded when dashboard is actually started)
+    from core.lazyimport import LazyModule, installed
+
+    _FASTAPI = installed("fastapi")
+    _UVICORN = installed("uvicorn")
+    _CRYPTO = installed("cryptography")
+
+    fastapi = LazyModule("fastapi") if _FASTAPI else None
+    uvicorn = LazyModule("uvicorn") if _UVICORN else None
+    cryptography = LazyModule("cryptography") if _CRYPTO else None
 
 # python-multipart is required for file uploads — optional dependency
-_UPLOAD_OK = False
-try:
-    from fastapi import UploadFile, File as FastAPIFile
-    _UPLOAD_OK = True
-except Exception:
-    pass
+_UPLOAD_OK = installed("multipart")
+
+_DEPS_OK = _FASTAPI and _UVICORN and _CRYPTO
 
 BASE_DIR    = Path(__file__).resolve().parent.parent
 STATIC_DIR  = Path(__file__).parent / "static"
@@ -76,9 +87,8 @@ UPLOADS_DIR = _make_uploads_dir()
 
 def _get_gemini_key() -> str | None:
     try:
-        import json as _json
         with open(BASE_DIR / "config" / "api_keys.json", "r", encoding="utf-8") as f:
-            return _json.load(f).get("gemini_api_key")
+            return json.load(f).get("gemini_api_key")
     except Exception:
         return None
 
@@ -131,6 +141,9 @@ def _decrypt(aes_key: bytes, enc_b64: str) -> str:
     choose which format the server accepts can simply choose the weak one, and
     a downgrade left available is a downgrade that will be used.
     """
+    crypto = cryptography
+    if crypto is None:
+        raise RuntimeError("cryptography not installed")
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     raw = base64.b64decode(enc_b64)
     if len(raw) < 13:
@@ -153,7 +166,6 @@ def blocking_firewall_rules() -> list:
 
     -> [(rule name, program path), ...]
     """
-    import sys
     if sys.platform != "win32":
         return []
 
@@ -164,8 +176,6 @@ def blocking_firewall_rules() -> list:
     global _BLOCK_CACHE
     if _BLOCK_CACHE is not None:
         return _BLOCK_CACHE
-    import os
-    import subprocess
 
     py_exe = sys.executable
     sibling = os.path.join(
@@ -211,11 +221,9 @@ def _ensure_network_access(*ports: int) -> None:
     macOS   : osascript admin dialog if the Application Firewall is on.
     Linux   : pkexec GUI → sudo -n → prints manual command as fallback.
     """
-    import sys, subprocess, os, tempfile, threading
-
     # ── Windows ──────────────────────────────────────────────────────────────
     if sys.platform == "win32":
-        import ctypes, time
+        import ctypes
 
         # Every port in one pass. Called once per port, this asked for
         # elevation once per port — two UAC dialogs for one dashboard, and two
@@ -452,41 +460,42 @@ def _ensure_network_access(*ports: int) -> None:
                 pass
         return False
 
-    try:  # ufw
-        r = subprocess.run(["ufw", "status"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
-        if "active" in r.stdout.lower():
-            if _privileged(["ufw", "allow", f"{port}/tcp"]):
-                print(f"[Dashboard] ufw: port {port} allowed.")
-            else:
-                print(f"[Dashboard] Run manually:  sudo ufw allow {port}/tcp")
-            return
-    except FileNotFoundError:
-        pass
+    for port in ports:
+        try:  # ufw
+            r = subprocess.run(["ufw", "status"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+            if "active" in r.stdout.lower():
+                if _privileged(["ufw", "allow", f"{port}/tcp"]):
+                    print(f"[Dashboard] ufw: port {port} allowed.")
+                else:
+                    print(f"[Dashboard] Run manually:  sudo ufw allow {port}/tcp")
+                continue
+        except FileNotFoundError:
+            pass
 
-    try:  # firewalld
-        r = subprocess.run(
-            ["firewall-cmd", "--state"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
-        )
-        if "running" in r.stdout.lower():
-            ok = (_privileged(["firewall-cmd", "--add-port", f"{port}/tcp", "--permanent"])
-                  and _privileged(["firewall-cmd", "--reload"]))
-            if ok:
-                print(f"[Dashboard] firewalld: port {port} allowed.")
-            else:
-                print(f"[Dashboard] Run manually:  sudo firewall-cmd --add-port={port}/tcp --permanent && sudo firewall-cmd --reload")
-            return
-    except FileNotFoundError:
-        pass
+        try:  # firewalld
+            r = subprocess.run(
+                ["firewall-cmd", "--state"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+            )
+            if "running" in r.stdout.lower():
+                ok = (_privileged(["firewall-cmd", "--add-port", f"{port}/tcp", "--permanent"])
+                      and _privileged(["firewall-cmd", "--reload"]))
+                if ok:
+                    print(f"[Dashboard] firewalld: port {port} allowed.")
+                else:
+                    print(f"[Dashboard] Run manually:  sudo firewall-cmd --add-port={port}/tcp --permanent && sudo firewall-cmd --reload")
+                continue
+        except FileNotFoundError:
+            pass
 
-    try:  # iptables (not persistent but works until reboot)
-        r = subprocess.run(["iptables", "-L", "INPUT", "-n"], capture_output=True, timeout=5)
-        if r.returncode == 0:
-            if _privileged(["iptables", "-A", "INPUT", "-p", "tcp", "--dport", str(port), "-j", "ACCEPT"]):
-                print(f"[Dashboard] iptables: port {port} opened.")
-            else:
-                print(f"[Dashboard] Run manually:  sudo iptables -A INPUT -p tcp --dport {port} -j ACCEPT")
-    except FileNotFoundError:
-        pass  # no iptables means firewall is probably off — nothing to do
+        try:  # iptables (not persistent but works until reboot)
+            r = subprocess.run(["iptables", "-L", "INPUT", "-n"], capture_output=True, timeout=5)
+            if r.returncode == 0:
+                if _privileged(["iptables", "-A", "INPUT", "-p", "tcp", "--dport", str(port), "-j", "ACCEPT"]):
+                    print(f"[Dashboard] iptables: port {port} opened.")
+                else:
+                    print(f"[Dashboard] Run manually:  sudo iptables -A INPUT -p tcp --dport {port} -j ACCEPT")
+        except FileNotFoundError:
+            pass  # no iptables means firewall is probably off — nothing to do
 
 
 
@@ -548,8 +557,9 @@ def _ensure_certs() -> bool:
         return True
 
     try:
-        import datetime
-        import ipaddress
+        crypto = cryptography
+        if crypto is None:
+            raise ImportError
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import rsa
@@ -603,8 +613,7 @@ def _ensure_certs() -> bool:
         crt_p.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
 
         try:
-            import os as _os
-            _os.chmod(key_p, 0o600)   # best effort — largely a no-op on Windows
+            os.chmod(key_p, 0o600)   # best effort — largely a no-op on Windows
         except Exception:
             pass
 
@@ -731,10 +740,9 @@ class DashboardServer:
             automatically and you will have to accept it once per device.
         """
         try:
-            import json as _json
             with open(BASE_DIR / "config" / "api_keys.json", "r",
                       encoding="utf-8") as f:
-                if not _json.load(f).get("dashboard_https"):
+                if not json.load(f).get("dashboard_https"):
                     return False
         except Exception:
             return False
@@ -1158,9 +1166,13 @@ class DashboardServer:
         path on the HTTPS port. Typing the address by hand now works, which is
         what people do when a QR code is inconvenient.
         """
+        fa = fastapi
+        uv = uvicorn
+        if fa is None or uv is None:
+            raise RuntimeError("fastapi/uvicorn not installed")
         from fastapi.responses import RedirectResponse
 
-        bounce = FastAPI(docs_url=None, redoc_url=None)
+        bounce = fa.FastAPI(docs_url=None, redoc_url=None)
 
         @bounce.get("/{path:path}")
         async def _to_https(path: str, request: Request):
@@ -1169,7 +1181,7 @@ class DashboardServer:
                 f"https://{self._ip}:{SECURE_PORT}/{path}{query}",
                 status_code=307)
 
-        cfg = uvicorn.Config(bounce, host="0.0.0.0", port=PORT,
+        cfg = uv.Config(bounce, host="0.0.0.0", port=PORT,
                              log_level="warning")
         print(f"[Dashboard] Type by hand:  {self._ip}:{PORT}  "
               f"(sends you to the secure page)")
@@ -1190,10 +1202,9 @@ class DashboardServer:
         # Only make a certificate if HTTPS was actually asked for. Generating
         # one nobody uses just leaves a private key on disk.
         try:
-            import json as _json
             with open(BASE_DIR / "config" / "api_keys.json", "r",
                       encoding="utf-8") as f:
-                if _json.load(f).get("dashboard_https"):
+                if json.load(f).get("dashboard_https"):
                     _ensure_certs()
         except Exception:
             pass
@@ -1224,7 +1235,10 @@ class DashboardServer:
                   'config/api_keys.json (your phone will ask you to trust the '
                   'certificate once).')
 
-        cfg = uvicorn.Config(
+        uv = uvicorn
+        if uv is None:
+            raise RuntimeError("uvicorn not installed")
+        cfg = uv.Config(
             self.app, host="0.0.0.0",
             port=SECURE_PORT if use_ssl else PORT, log_level="warning",
             **({"ssl_keyfile": str(ssl_key), "ssl_certfile": str(ssl_cert)}
@@ -1241,11 +1255,7 @@ class DashboardServer:
         # act on.
         #
         # Asking first costs a millisecond and turns that into a sentence.
-        import socket as _socket
-        # No SO_REUSEADDR. On Windows that option lets a second socket bind a
-        # port another socket already holds — which is exactly the condition
-        # being tested for, so setting it made the probe always succeed.
-        _probe = _socket.socket()
+        _probe = socket.socket()
         try:
             _probe.bind(("0.0.0.0", SECURE_PORT if use_ssl else PORT))
         except OSError as exc:
@@ -1261,4 +1271,4 @@ class DashboardServer:
 
         print(f"[Dashboard] {self.get_url()}")
         print("[Dashboard] Press 'Remote Control' in JARVIS UI to get the QR code.")
-        await uvicorn.Server(cfg).serve()
+        await uv.Server(cfg).serve()

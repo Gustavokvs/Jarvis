@@ -4,10 +4,12 @@
 Leitura avançada de janela com rolagem - captura todo o texto via Ctrl+A + Ctrl+C + clipboard.
 Funciona no Bloco de Notas, editores, terminais, etc.
 """
+import ctypes
 import sys
 import time
 import platform
 import traceback
+from ctypes import wintypes
 from core import outcome
 from core.lazyimport import LazyModule, installed
 
@@ -42,7 +44,6 @@ def _get_window_rect(title: str) -> tuple[int, int, int, int] | None:
     if platform.system() != "Windows":
         return None
     try:
-        import ctypes
         user32 = ctypes.windll.user32
 
         # Encontra a janela pelo título (parcial)
@@ -75,7 +76,6 @@ def _focus_window(title: str) -> bool:
         return False
 
     try:
-        import ctypes
         user32 = ctypes.windll.user32
 
         # Tenta encontrar a janela pelo título
@@ -200,8 +200,6 @@ def _try_uiautomation_capture(window_title: str) -> str | None:
     if platform.system() != "Windows":
         return None
     try:
-        import ctypes
-        from ctypes import wintypes
         import comtypes
         from comtypes import client as cc
         from comtypes.gen import UIAutomationClient as uia

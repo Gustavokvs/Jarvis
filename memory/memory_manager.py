@@ -24,21 +24,26 @@ MAX_VALUE_LENGTH = 380
 # Avoids repeated file I/O + JSON parsing on every operation.
 _memory_cache: dict[str, Any] | None = None
 _memory_cache_valid: bool = False
+_memory_cache_lock = Lock()
 
 def _invalidate_memory_cache() -> None:
     """Mark the memory cache as stale. Called after any write operation."""
     global _memory_cache_valid
-    _memory_cache_valid = False
+    with _memory_cache_lock:
+        _memory_cache_valid = False
 
 def _get_cached_memory() -> dict[str, Any]:
     """Return cached memory, loading from disk if needed."""
     global _memory_cache, _memory_cache_valid
-    if _memory_cache_valid and _memory_cache is not None:
-        return _memory_cache
+    # Fast path: cache is valid
+    with _memory_cache_lock:
+        if _memory_cache_valid and _memory_cache is not None:
+            return _memory_cache
 
     if not MEMORY_PATH.exists():
-        _memory_cache = _empty_memory()
-        _memory_cache_valid = True
+        with _memory_cache_lock:
+            _memory_cache = _empty_memory()
+            _memory_cache_valid = True
         return _memory_cache
 
     with _lock:
@@ -56,7 +61,8 @@ def _get_cached_memory() -> dict[str, Any]:
             print(f"[Memory] ⚠️ Load error: {e}")
             _memory_cache = _empty_memory()
 
-    _memory_cache_valid = True
+    with _memory_cache_lock:
+        _memory_cache_valid = True
     return _memory_cache
 
 # ── Why there are two very different numbers here ────────────────────────────
@@ -88,12 +94,13 @@ PROMPT_MAX_PER_CATEGORY = 6
 
 def _empty_memory() -> dict:
     return {
-        "identity":      {},
-        "preferences":   {},
-        "projects":      {},
-        "relationships": {},
-        "wishes":        {},
-        "notes":         {},
+        "identity":           {},
+        "preferences":        {},
+        "projects":           {},
+        "relationships":      {},
+        "wishes":             {},
+        "notes":              {},
+        "resumption_handle":  None,
     }
 
 def load_memory() -> dict:
@@ -137,8 +144,8 @@ def _trim_to_limit(memory: dict) -> dict:
         if current_size <= MEMORY_MAX_CHARS:
             break
         # Estimate size of this entry by serializing just this key
+        # More accurate: include the key name and structure overhead
         entry_json = json.dumps({cat: {key: entry}}, ensure_ascii=False)
-        # Account for the overhead of the dict structure (approximately)
         entry_size = len(entry_json) - 2  # subtract {}
         del memory[cat][key]
         current_size -= entry_size
@@ -166,6 +173,10 @@ def save_memory(memory: dict) -> None:
             encoding="utf-8",
         )
     _invalidate_memory_cache()
+    # Warm the cache with the new data to avoid reload on next access
+    with _memory_cache_lock:
+        _memory_cache = memory
+        _memory_cache_valid = True
 
 
 def _truncate_value(val: str) -> str:
@@ -457,6 +468,7 @@ def forget(key: str, category: str = "notes") -> str:
         del cat[key]
         memory[category] = cat
         save_memory(memory)
+        # Cache already warmed by save_memory
         return f"Forgotten: {category}/{key}"
     return f"Not found: {category}/{key}"
 
@@ -493,6 +505,10 @@ def save_session_summary(summary: str, language: str = "") -> None:
             encoding="utf-8",
         )
     _invalidate_memory_cache()
+    # Warm the cache
+    with _memory_cache_lock:
+        _memory_cache = memory
+        _memory_cache_valid = True
     print(f"[Memory] 📝 Session saved ({entry['date']}): {summary[:60]}…")
 
 
@@ -516,7 +532,50 @@ def pop_last_session() -> dict | None:
                 encoding="utf-8",
             )
             _invalidate_memory_cache()
+            # Warm the cache
+            with _memory_cache_lock:
+                _memory_cache = memory
+                _memory_cache_valid = True
             return entry
         except Exception as e:
             print(f"[Memory] ⚠️ pop_last_session error: {e}")
             return None
+
+
+# ── Resumption handle persistence ────────────────────────────────────────────────
+# Persists the Gemini Live API session resumption handle to survive process restarts.
+# This allows the conversation to continue seamlessly after a clean shutdown/restart.
+
+def save_resumption_handle(handle: str | None) -> None:
+    """Save the session resumption handle to long_term.json."""
+    memory = load_memory()
+    memory["resumption_handle"] = handle
+    with _lock:
+        MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        MEMORY_PATH.write_text(
+            json.dumps(memory, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    _invalidate_memory_cache()
+    # Warm the cache
+    with _memory_cache_lock:
+        _memory_cache = memory
+        _memory_cache_valid = True
+    if handle:
+        print(f"[Memory] 🔄 Resumption handle saved")
+    else:
+        print(f"[Memory] 🔄 Resumption handle cleared")
+
+
+def load_resumption_handle() -> str | None:
+    """Load the session resumption handle from long_term.json."""
+    memory = load_memory()
+    handle = memory.get("resumption_handle")
+    if handle:
+        print(f"[Memory] 🔄 Resumption handle loaded")
+    return handle
+
+
+def clear_resumption_handle() -> None:
+    """Clear the session resumption handle (call on invalid/expired handle)."""
+    save_resumption_handle(None)

@@ -11,6 +11,8 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from memory.memory_manager import load_memory, MEMORY_PATH, _lock
+
 
 # ── Blocked categories (never monitor regardless of what user says) ────────────
 
@@ -40,12 +42,10 @@ def _title_hash(title: str) -> str:
 # ── Memory I/O ─────────────────────────────────────────────────────────────────
 
 def _load() -> dict:
-    from memory.memory_manager import load_memory
     data = load_memory().get("monitors", {})
     return data if isinstance(data, dict) else {}
 
 def _save(monitors: dict) -> None:
-    from memory.memory_manager import load_memory, MEMORY_PATH, _lock
     memory = load_memory()
     memory["monitors"] = monitors
     with _lock:

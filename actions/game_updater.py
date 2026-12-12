@@ -8,11 +8,27 @@ import json
 import time
 import subprocess
 import threading
+import shutil
+import string
+import urllib.request
+import urllib.parse
 from pathlib import Path
 from datetime import datetime
 
 from config import get_os, is_windows, is_mac, is_linux
 from core.lazyimport import LazyModule, installed
+
+# Windows-only registry access (guarded for cross-platform compatibility)
+try:
+    import winreg
+except ImportError:
+    winreg = None
+
+# pywinauto imports (guarded - only available on Windows with pywinauto installed)
+try:
+    from pywinauto import Application, findwindows
+except ImportError:
+    Application = findwindows = None
 
 # ── Lazy imports for heavy modules (loaded only when actually used) ────────────
 # These save ~500ms on startup for sessions that don't use game updates
@@ -87,24 +103,22 @@ def _find_steam_path() -> Path | None:
 
 
 def _find_steam_windows() -> Path | None:
-    try:
-        import winreg
-        for hive, key_path in [
-            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam"),
-            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam"),
-            (winreg.HKEY_CURRENT_USER,  r"SOFTWARE\Valve\Steam"),
-        ]:
-            try:
-                key = winreg.OpenKey(hive, key_path)
-                val, _ = winreg.QueryValueEx(key, "InstallPath")
-                winreg.CloseKey(key)
-                p = Path(val)
-                if p.exists() and (p / "steam.exe").exists():
-                    return p
-            except Exception:
-                continue
-    except ImportError:
-        pass
+    if winreg is None:
+        return None
+    for hive, key_path in [
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam"),
+        (winreg.HKEY_CURRENT_USER,  r"SOFTWARE\Valve\Steam"),
+    ]:
+        try:
+            key = winreg.OpenKey(hive, key_path)
+            val, _ = winreg.QueryValueEx(key, "InstallPath")
+            winreg.CloseKey(key)
+            p = Path(val)
+            if p.exists() and (p / "steam.exe").exists():
+                return p
+        except Exception:
+            continue
     for p in [
         Path(os.environ.get("ProgramFiles(x86)", "")) / "Steam",
         Path(os.environ.get("ProgramFiles", ""))       / "Steam",
@@ -297,7 +311,6 @@ def _handle_steam_profile_selection() -> bool:
     return _click_first_profile_by_screenshot()
 
 def _find_best_drive() -> dict | None:
-    import shutil, string
     drives = []
     for letter in string.ascii_uppercase:
         drive_path = f"{letter}:\\"
@@ -412,61 +425,56 @@ def _handle_install_dialog(game_name: str) -> str:
     if pywinauto is None:
         return _handle_install_dialog_pyautogui(game_name, best_drive)
 
-    try:
-        from pywinauto import Application, findwindows
-        dialog = None
-
-        # NOTE: this drives Steam's native installer dialog by matching its
-        # on-screen button/title text, which is localized. We match English and
-        # Turkish labels (install/yükle, next/ileri, ok/tamam). On a Steam client
-        # set to another language the match simply fails and the automation
-        # reports it — it never crashes, and manual install still works.
-        for _ in range(40):
-            time.sleep(0.5)
-            try:
-                for hwnd in findwindows.find_windows(
-                    title_re=r"(?i)(install|yükle|steam)", visible_only=True
-                ):
-                    try:
-                        app  = Application(backend="uia").connect(handle=hwnd)
-                        win  = app.window(handle=hwnd)
-                        rect = win.rectangle()
-                        if win.is_visible() and rect.width() > 300 and rect.height() > 200:
-                            all_text = " ".join(
-                                c.window_text() for c in win.descendants()
-                                if c.window_text()
-                            ).upper()
-                            if any(x in all_text for x in
-                                   ("C:", "D:", "E:", "F:", "INSTALL", "YÜKLE")):
-                                dialog = win
-                                break
-                    except Exception:
-                        continue
-            except Exception:
-                pass
-            if dialog:
-                break
-
-        if not dialog:
-            raise RuntimeError("Dialog not found")
-
-        dialog.set_focus()
-        time.sleep(0.4)
-        drive_selected  = _select_drive_in_dialog(dialog, drive_letter)
-        install_clicked = _click_button(
-            dialog, ["install", "yükle", "next", "ileri", "ok", "tamam"]
-        )
-
-        if install_clicked:
-            suffix = f"Selected {drive_label} and" if drive_selected else "Default drive used, but"
-            return f"{suffix} clicked Install for '{game_name}'."
-        return f"Please click Install manually in Steam for '{game_name}'."
-
-    except ImportError:
+    if Application is None or findwindows is None:
         return _handle_install_dialog_pyautogui(game_name, best_drive)
-    except Exception as e:
-        print(f"[GameUpdater] ⚠️ pywinauto failed: {e}")
-        return _handle_install_dialog_pyautogui(game_name, best_drive)
+
+    dialog = None
+
+    # NOTE: this drives Steam's native installer dialog by matching its
+    # on-screen button/title text, which is localized. We match English and
+    # Turkish labels (install/yükle, next/ileri, ok/tamam). On a Steam client
+    # set to another language the match simply fails and the automation
+    # reports it — it never crashes, and manual install still works.
+    for _ in range(40):
+        time.sleep(0.5)
+        try:
+            for hwnd in findwindows.find_windows(
+                title_re=r"(?i)(install|yükle|steam)", visible_only=True
+            ):
+                try:
+                    app  = Application(backend="uia").connect(handle=hwnd)
+                    win  = app.window(handle=hwnd)
+                    rect = win.rectangle()
+                    if win.is_visible() and rect.width() > 300 and rect.height() > 200:
+                        all_text = " ".join(
+                            c.window_text() for c in win.descendants()
+                            if c.window_text()
+                        ).upper()
+                        if any(x in all_text for x in
+                               ("C:", "D:", "E:", "F:", "INSTALL", "YÜKLE")):
+                            dialog = win
+                            break
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        if dialog:
+            break
+
+    if not dialog:
+        raise RuntimeError("Dialog not found")
+
+    dialog.set_focus()
+    time.sleep(0.4)
+    drive_selected  = _select_drive_in_dialog(dialog, drive_letter)
+    install_clicked = _click_button(
+        dialog, ["install", "yükle", "next", "ileri", "ok", "tamam"]
+    )
+
+    if install_clicked:
+        suffix = f"Selected {drive_label} and" if drive_selected else "Default drive used, but"
+        return f"{suffix} clicked Install for '{game_name}'."
+    return f"Please click Install manually in Steam for '{game_name}'."
 
 def _ensure_steam_running(steam_path: Path) -> bool:
     if _is_steam_running():
@@ -517,7 +525,6 @@ def _search_steam_appid(game_name: str) -> tuple[str | None, str | None]:
             return app_id, canonical
 
     try:
-        import urllib.request, urllib.parse
         query = urllib.parse.quote(game_name)
         url   = f"https://store.steampowered.com/api/storesearch/?term={query}&l=english&cc=US"
         req   = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -738,7 +745,7 @@ def _launch_via_gui_automation(steam_path: Path, exe: Path, game_name: str, game
     # --- 1. LOCALIZAR E ATIVAR JANELA STEAM ---
     steam_win = None
     for _ in range(10):  # Wait up to 5 seconds
-        for w in gw.getAllWindows():
+        for w in pygetwindow.getAllWindows():
             if w.width > 400 and w.height > 300 and w.visible:
                 title_lower = w.title.lower()
                 if "steam" in title_lower and ("library" in title_lower or "biblioteca" in title_lower or "store" in title_lower or "home" in title_lower or title_lower.strip() == "steam"):
@@ -755,7 +762,7 @@ def _launch_via_gui_automation(steam_path: Path, exe: Path, game_name: str, game
             print("[GameUpdater] ⚠️ Could not restore Steam window")
             return False
         time.sleep(2)
-        for w in gw.getAllWindows():
+        for w in pygetwindow.getAllWindows():
             if w.width > 400 and w.height > 300 and w.visible and "steam" in w.title.lower():
                 steam_win = w
                 break
@@ -817,29 +824,25 @@ def _launch_via_gui_automation(steam_path: Path, exe: Path, game_name: str, game
 
 def _restore_steam_from_tray() -> bool:
     """Tenta restaurar Steam da system tray via pywinauto ou pyautogui."""
-    if pywinauto is not None:
-        try:
-            from pywinauto import Application, findwindows
-            # Procurar ícone na system tray
-            for _ in range(5):
-                try:
-                    hwnds = findwindows.find_windows(title_re=r"(?i)steam", visible_only=False)
-                    for hwnd in hwnds:
-                        try:
-                            app = Application(backend="uia").connect(handle=hwnd)
-                            win = app.window(handle=hwnd)
-                            if win.exists():
-                                # Tentar restaurar
-                                win.restore()
-                                win.set_focus()
-                                return True
-                        except Exception:
-                            continue
-                except Exception:
-                    pass
-                time.sleep(0.5)
-        except Exception:
-            pass
+    if pywinauto is not None and Application is not None and findwindows is not None:
+        # Procurar ícone na system tray
+        for _ in range(5):
+            try:
+                hwnds = findwindows.find_windows(title_re=r"(?i)steam", visible_only=False)
+                for hwnd in hwnds:
+                    try:
+                        app = Application(backend="uia").connect(handle=hwnd)
+                        win = app.window(handle=hwnd)
+                        if win.exists():
+                            # Tentar restaurar
+                            win.restore()
+                            win.set_focus()
+                            return True
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            time.sleep(0.5)
 
     # Fallback: clicar na área da system tray (canto inferior direito)
     if pyautogui is not None:
@@ -1115,20 +1118,20 @@ def _handle_game_launcher_ui(game_name: str) -> bool:
         hsv = cv2.cvtColor(region, cv2.COLOR_RGB2HSV)
 
         # Green play button range (typical Steam/launcher play buttons)
-        green_lower = np.array([35, 50, 50])
-        green_upper = np.array([85, 255, 255])
+        green_lower = numpy.array([35, 50, 50])
+        green_upper = numpy.array([85, 255, 255])
         green_mask = cv2.inRange(hsv, green_lower, green_upper)
 
         # Blue play button range
-        blue_lower = np.array([100, 50, 50])
-        blue_upper = np.array([130, 255, 255])
+        blue_lower = numpy.array([100, 50, 50])
+        blue_upper = numpy.array([130, 255, 255])
         blue_mask = cv2.inRange(hsv, blue_lower, blue_upper)
 
         # Orange/red (some launchers)
-        red_lower1 = np.array([0, 50, 50])
-        red_upper1 = np.array([10, 255, 255])
-        red_lower2 = np.array([170, 50, 50])
-        red_upper2 = np.array([180, 255, 255])
+        red_lower1 = numpy.array([0, 50, 50])
+        red_upper1 = numpy.array([10, 255, 255])
+        red_lower2 = numpy.array([170, 50, 50])
+        red_upper2 = numpy.array([180, 255, 255])
         red_mask = cv2.inRange(hsv, red_lower1, red_upper1) | cv2.inRange(hsv, red_lower2, red_upper2)
 
         combined_mask = green_mask | blue_mask | red_mask
@@ -1217,8 +1220,7 @@ def _find_epic_exe() -> Path | None:
 
 
 def _find_epic_exe_windows() -> Path | None:
-    try:
-        import winreg
+    if winreg is not None:
         for hive, key_path in [
             (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\EpicGames\EpicGamesLauncher"),
             (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\EpicGames\EpicGamesLauncher"),
@@ -1233,8 +1235,6 @@ def _find_epic_exe_windows() -> Path | None:
                     return exe
             except Exception:
                 continue
-    except ImportError:
-        pass
     for candidate in [
         Path(os.environ.get("ProgramFiles(x86)", "")) / "Epic Games" / "Launcher" / "Portal" / "Binaries" / "Win64" / "EpicGamesLauncher.exe",
         Path(os.environ.get("ProgramFiles", ""))       / "Epic Games" / "Launcher" / "Portal" / "Binaries" / "Win64" / "EpicGamesLauncher.exe",

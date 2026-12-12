@@ -42,6 +42,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+# Consolidated imports (were inline duplicates)
+from importlib.util import find_spec
+from providers import tts_piper
+from providers.base import FunctionCall
+from providers.engine_pipeline import PipelineEngine, _signature, _speakable, _take_sentences, _ReasoningFilter, _accepts_language
+from providers.llm_openai import OpenAICompatLLM, CATALOG, _is_own_hardware, _int_or, _normalise
+
+try:
+    from google.genai import types
+    _GENAI_TYPES = True
+except ImportError:
+    _GENAI_TYPES = False
+
 _ok = _fail = 0
 _failures: list[str] = []
 
@@ -196,9 +209,6 @@ class FR:
 # ─────────────────────────────────────────────────────────────────────────────
 async def test_real_caller_shapes():
     """The arguments main.py actually passes — this is the one that matters."""
-    from google.genai import types
-
-    from providers.engine_pipeline import PipelineEngine
 
     section("[1] main.py's real call shapes")
     stt = FakeSTT()
@@ -225,9 +235,6 @@ async def test_taskgroup_and_tool_loop():
     """main.py answers a tool call from INSIDE its loop over receive(). An
     engine that waits there deadlocks the turn; one that raises there cancels
     the session."""
-    from google.genai import types
-
-    from providers.engine_pipeline import PipelineEngine
 
     section("[2] A whole turn, run the way main.py's TaskGroup runs it")
     stt, tts = FakeSTT(), FakeTTS()
@@ -301,8 +308,6 @@ async def test_taskgroup_and_tool_loop():
 
 async def test_full_stack_over_http():
     """The engine through the real HTTP client to a real socket."""
-    from providers.engine_pipeline import PipelineEngine
-    from providers.llm_openai import OpenAICompatLLM
 
     section("[3] Engine -> httpx -> HTTP -> server")
     _MockServer.turn[0] = 0
@@ -347,7 +352,6 @@ async def test_full_stack_over_http():
 
 
 def test_vision_is_asked_not_guessed():
-    from providers.llm_openai import OpenAICompatLLM
 
     section("[4] Vision is measured, not typed in by the user")
 
@@ -450,7 +454,6 @@ def test_audio():
 
 async def test_failures_name_the_part():
     """Three services can fail; the log has to say which, and where."""
-    from providers.engine_pipeline import PipelineEngine
 
     section("[7] A failure names the part and the address")
 
@@ -497,7 +500,6 @@ async def test_failures_name_the_part():
     check("a broken voice does not stop the answer", said == "Hello.", repr(said))
 
     logs2: list[str] = []
-    from providers.llm_openai import OpenAICompatLLM
     dead = OpenAICompatLLM({"base_url": "http://127.0.0.1:9", "model": "m"})
     said2 = await run(PipelineEngine(dead, config=Cfg(), log=logs2.append))
     check("an unreachable model is reported as the MODEL",
@@ -509,7 +511,6 @@ async def test_failures_name_the_part():
 
 
 def test_addresses():
-    from providers.llm_openai import _normalise
 
     section("[8] Addresses people actually type")
     for raw, want in (
@@ -555,13 +556,11 @@ def test_costs_nothing_when_unused():
 
 def test_a_chosen_voice_downloads_itself():
     """Choosing a voice IS the request to use it."""
-    from importlib.util import find_spec
 
     section("[15] A chosen voice fetches itself")
     if find_spec("piper") is None:
         check("piper installed (skipped)", True, "not installed - skipped")
         return
-    from providers import tts_piper
 
     check("the panel has something to call", hasattr(tts_piper, "prepare"))
     check("the engine warms the voice before anyone speaks",
@@ -587,7 +586,6 @@ def test_a_chosen_voice_downloads_itself():
 
 def test_voice_folder_is_writable():
     """Not everybody installs into a folder they can write to."""
-    from providers import tts_piper
 
     section("[14] Voices land somewhere writable")
     d = tts_piper._VOICE_DIR
@@ -607,9 +605,6 @@ def test_voice_folder_is_writable():
 async def test_it_speaks_before_the_tool_runs():
     """A gap where the user has spoken and hears nothing is the failure."""
     import time as _t
-
-    from providers.base import FunctionCall
-    from providers.engine_pipeline import PipelineEngine
 
     section("[19] It speaks before the tool runs, and again after")
 
@@ -670,8 +665,6 @@ async def test_it_speaks_before_the_tool_runs():
 
 async def test_a_tool_is_not_run_twice():
     """"open whatsapp" opened WhatsApp four times on the first real attempt."""
-    from providers.base import FunctionCall
-    from providers.engine_pipeline import PipelineEngine, _signature
 
     section("[16] A repeated tool call does not run the tool again")
 
@@ -734,7 +727,6 @@ async def test_a_tool_is_not_run_twice():
 
 async def test_injections_are_not_the_user():
     """The app injects GPU alerts, screenshots and briefings as `role: user`."""
-    from providers.engine_pipeline import PipelineEngine
 
     section("[18] A system alert is neither the user nor an interruption")
 
@@ -797,7 +789,6 @@ async def test_injections_are_not_the_user():
 
 def test_what_reaches_the_voice():
     """Two faults the log made visible: split words, and a spoken emoji."""
-    from providers.engine_pipeline import _speakable, _take_sentences
 
     section("[17] What reaches the log, and what reaches the voice")
 
@@ -840,7 +831,6 @@ def test_reasoning_is_not_read_aloud():
     and several servers pass that through as ordinary content."""
     import random
 
-    from providers.engine_pipeline import _ReasoningFilter
 
     section("[11] A reasoning model's thinking is not spoken")
 
@@ -877,7 +867,6 @@ def test_reasoning_is_not_read_aloud():
 
 def test_local_models_get_a_smaller_prompt():
     from providers import registry, schema
-    from providers.llm_openai import CATALOG, _is_own_hardware, _int_or
 
     section("[12] Local models are given a tool budget")
 
@@ -925,14 +914,11 @@ def test_local_models_get_a_smaller_prompt():
 def test_voices_follow_the_language():
     """A Piper voice is trained for one language; the pipeline already knows
     which one the user spoke."""
-    from importlib.util import find_spec
 
     section("[13] The voice follows the language spoken")
     if find_spec("piper") is None:
         check("piper installed (skipped)", True, "not installed - skipped")
         return
-    from providers import tts_piper
-    from providers.engine_pipeline import _accepts_language
 
     voice = tts_piper.PiperTTS({"voice": "en_US-lessac-medium",
                                 "follow_language": "1"})

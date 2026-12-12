@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import threading
 import webbrowser
+import winreg
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -232,7 +233,6 @@ def _find_opera_windows() -> Optional[str]:
             return str(p)
 
     try:
-        import winreg
         keys = [
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\opera.exe",
             r"SOFTWARE\Clients\StartMenuInternet\OperaStable\shell\open\command",
@@ -258,7 +258,6 @@ def _find_opera_windows() -> Optional[str]:
 
 def _find_exe_windows(prog_name: str) -> Optional[str]:
     try:
-        import winreg
         paths_to_try = [
             rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{prog_name}.exe",
             rf"SOFTWARE\Clients\StartMenuInternet\{prog_name}\shell\open\command",
@@ -375,7 +374,6 @@ def _resolve_browser(name: str) -> dict | None:
 def _detect_default_browser() -> str:
     try:
         if _OS == "Windows":
-            import winreg
             k = winreg.OpenKey(
                 winreg.HKEY_CURRENT_USER,
                 r"Software\Microsoft\Windows\Shell\Associations"

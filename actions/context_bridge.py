@@ -56,7 +56,7 @@ class ContextBridge:
         try:
             if CONTEXT_FILE.exists():
                 return json.loads(CONTEXT_FILE.read_text(encoding="utf-8"))
-        except:
+        except Exception:
             pass
         return {"appointments": [], "errors": [], "last_scan": 0}
 
@@ -64,7 +64,7 @@ class ContextBridge:
         try:
             CONTEXT_FILE.parent.mkdir(parents=True, exist_ok=True)
             CONTEXT_FILE.write_text(json.dumps(self.cache, ensure_ascii=False, indent=2), encoding="utf-8")
-        except:
+        except Exception:
             pass
 
     def scan_screen_for_appointments(self, screen_text: str) -> List[Dict]:
@@ -165,13 +165,13 @@ class ContextBridge:
                     try:
                         date = datetime.strptime(date_text, fmt).date()
                         break
-                    except:
+                    except Exception:
                         continue
                 else:
                     return None
 
             return datetime.combine(date, datetime.min.time()).replace(hour=hour, minute=minute)
-        except:
+        except Exception:
             return None
 
     def auto_create_appointment(self, title: str, start: datetime, duration_min: int = 60,

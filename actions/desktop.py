@@ -1,15 +1,24 @@
 # pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
 # pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 #desktop.py
-import os
-import sys
+import ctypes
+import difflib
 import json
+import os
+import platform
 import shutil
 import subprocess
+import sys
 import tempfile
-import platform
-from pathlib import Path
+import urllib.request
 from datetime import datetime
+from pathlib import Path
+
+try:
+    import winreg
+    _WINREG_AVAILABLE = True
+except ImportError:
+    _WINREG_AVAILABLE = False
 
 from core import outcome
 
@@ -41,7 +50,6 @@ def _get_desktop() -> Path:
         # Tenta pegar o caminho real da Área de Trabalho (inclui OneDrive)
         # 1. Tenta via registro do Windows (Shell Folders)
         try:
-            import winreg
             key = winreg.OpenKey(
                 winreg.HKEY_CURRENT_USER,
                 r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders"
@@ -117,7 +125,6 @@ def _unknown(said: str) -> str:
     Where the old code sent an unrecognised string to Gemini to have Python
     written for it, this says what is available and stops.
     """
-    import difflib
     guess = difflib.get_close_matches(said.lower().strip(), _ACTIONS, n=1, cutoff=0.6)
     if guess:
         return outcome.ask(
@@ -146,7 +153,6 @@ def _apply_wallpaper(image_path: str) -> str:
 
     try:
         if _OS == "Windows":
-            import ctypes
             if path.suffix.lower() in {".webp", ".png"}:
                 try:
                     from PIL import Image
@@ -154,7 +160,7 @@ def _apply_wallpaper(image_path: str) -> str:
                     Image.open(path).convert("RGB").save(bmp_path, "BMP")
                     path = bmp_path
                 except ImportError:
-                    pass 
+                    pass
             ctypes.windll.user32.SystemParametersInfoW(20, 0, str(path), 3)
             return f"Wallpaper set: {path.name}"
 
@@ -269,7 +275,6 @@ def set_wallpaper(image_path: str) -> str:
 
 def set_wallpaper_from_url(url: str) -> str:
     try:
-        import urllib.request
         suffix = Path(url.split("?")[0]).suffix or ".jpg"
         tmp    = Path(tempfile.mktemp(suffix=suffix))
         urllib.request.urlretrieve(url, str(tmp))
@@ -287,7 +292,6 @@ def set_wallpaper_from_url(url: str) -> str:
 def get_current_wallpaper() -> str:
     try:
         if _OS == "Windows":
-            import winreg
             key = winreg.OpenKey(
                 winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop"
             )

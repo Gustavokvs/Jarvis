@@ -27,6 +27,25 @@ import tempfile
 from pathlib import Path
 from datetime import datetime
 
+# Lazy imports for heavy modules (only loaded when actually used)
+from core.lazyimport import LazyModule, installed
+
+_PDFPLUMBER = installed("pdfplumber")
+_PYPDF2 = installed("PyPDF2")
+_DOCX = installed("docx")
+_PANDAS = installed("pandas")
+_OPENPYXL = installed("openpyxl")
+_PYDUB = installed("pydub")
+_PIL = installed("PIL")
+
+pdfplumber = LazyModule("pdfplumber") if _PDFPLUMBER else None
+PyPDF2 = LazyModule("PyPDF2") if _PYPDF2 else None
+docx = LazyModule("docx") if _DOCX else None
+pandas = LazyModule("pandas") if _PANDAS else None
+openpyxl = LazyModule("openpyxl") if _OPENPYXL else None
+pydub = LazyModule("pydub") if _PYDUB else None
+PILImage = LazyModule("PIL.Image") if _PIL else None
+
 # Model choice, timeout and fallback ladder all live in core/gemini.py.
 from core import gemini
 
@@ -88,9 +107,7 @@ def _output_path(src: Path, suffix: str, new_ext: str = None) -> Path:
     return src.parent / name
 
 def _process_image(path: Path, action: str, params: dict, speak=None) -> str:
-    try:
-        from PIL import Image
-    except ImportError:
+    if not PILImage:
         return "Pillow is not installed. Run: pip install Pillow"
 
     action = action or "describe"
@@ -98,7 +115,7 @@ def _process_image(path: Path, action: str, params: dict, speak=None) -> str:
     if action in ("describe", "ocr", "analyze", "read", "extract_text"):
         try:
             model  = _gemini_client()
-            img    = Image.open(path)
+            img    = PILImage.open(path)
             prompt = {
                 "describe": "Describe this image in detail.",
                 "ocr":      "Extract all text visible in this image. Return only the text, formatted clearly.",
@@ -126,7 +143,7 @@ def _process_image(path: Path, action: str, params: dict, speak=None) -> str:
         height = int(params.get("height", 0))
         scale  = float(params.get("scale", 0))
         try:
-            img = Image.open(path)
+            img = PILImage.open(path)
             w, h = img.size
             if scale:
                 new_size = (int(w * scale), int(h * scale))
@@ -139,7 +156,7 @@ def _process_image(path: Path, action: str, params: dict, speak=None) -> str:
             else:
                 return "Please specify width, height, or scale."
             out = _output_path(path, f"resized_{new_size[0]}x{new_size[1]}")
-            img.resize(new_size, Image.LANCZOS).save(out)
+            img.resize(new_size, PILImage.LANCZOS).save(out)
             return f"Resized from {w}x{h} to {new_size[0]}x{new_size[1]}. Saved: {out.name}"
         except Exception as e:
             return f"Resize failed: {e}"
@@ -150,7 +167,7 @@ def _process_image(path: Path, action: str, params: dict, speak=None) -> str:
                    "webp": "WEBP", "bmp": "BMP", "tiff": "TIFF"}
         pil_fmt = fmt_map.get(fmt, fmt.upper())
         try:
-            img = Image.open(path).convert("RGB") if fmt == "jpg" else Image.open(path)
+            img = PILImage.open(path).convert("RGB") if fmt == "jpg" else PILImage.open(path)
             out = _output_path(path, "converted", f".{fmt}")
             img.save(out, pil_fmt)
             return f"Converted to {fmt.upper()}. Saved: {out.name}"
@@ -160,7 +177,7 @@ def _process_image(path: Path, action: str, params: dict, speak=None) -> str:
     if action == "compress":
         quality = int(params.get("quality", 70))
         try:
-            img = Image.open(path).convert("RGB")
+            img = PILImage.open(path).convert("RGB")
             out = _output_path(path, f"compressed_q{quality}", ".jpg")
             img.save(out, "JPEG", quality=quality, optimize=True)
             before = _file_size_str(path)
@@ -171,7 +188,7 @@ def _process_image(path: Path, action: str, params: dict, speak=None) -> str:
 
     if action == "info":
         try:
-            img = Image.open(path)
+            img = PILImage.open(path)
             return (f"Image info: {img.format}, {img.size[0]}x{img.size[1]}px, "
                     f"mode: {img.mode}, size: {_file_size_str(path)}")
         except Exception as e:
@@ -185,19 +202,20 @@ def _process_pdf(path: Path, action: str, params: dict, speak=None) -> str:
     def _extract_pdf_text(max_chars=50000) -> str:
         text = ""
         try:
-            import pdfplumber
-            with pdfplumber.open(path) as pdf:
-                for page in pdf.pages:
-                    text += (page.extract_text() or "") + "\n"
-        except ImportError:
-            try:
-                import PyPDF2
+            if pdfplumber:
+                with pdfplumber.open(path) as pdf:
+                    for page in pdf.pages:
+                        text += (page.extract_text() or "") + "\n"
+        except Exception:
+            pass
+        try:
+            if PyPDF2:
                 with open(path, "rb") as f:
                     reader = PyPDF2.PdfReader(f)
                     for page in reader.pages:
-                        text += page.extract_text() + "\n"
-            except ImportError:
-                return ""
+                        text += (page.extract_text() or "") + "\n"
+        except Exception:
+            pass
         return text[:max_chars]
 
     if action in ("summarize", "extract_text", "translate_hint", "analyze", "reformat"):
@@ -242,16 +260,19 @@ def _process_pdf(path: Path, action: str, params: dict, speak=None) -> str:
         if not text:
             return "Could not extract text to convert."
         try:
-            from docx import Document
-            doc  = Document()
-            doc.add_heading(path.stem, 0)
-            for para in text.split("\n\n"):
-                if para.strip():
-                    doc.add_paragraph(para.strip())
-            out = _output_path(path, "converted", ".docx")
-            doc.save(out)
-            return f"Converted to Word document. Saved: {out.name}"
-        except ImportError:
+            if docx:
+                Document = docx.Document
+                doc  = Document()
+                doc.add_heading(path.stem, 0)
+                for para in text.split("\n\n"):
+                    if para.strip():
+                        doc.add_paragraph(para.strip())
+                out = _output_path(path, "converted", ".docx")
+                doc.save(out)
+                return f"Converted to Word document. Saved: {out.name}"
+            else:
+                raise ImportError
+        except (ImportError, AttributeError):
             return "python-docx not installed. Run: pip install python-docx"
 
     return f"Unknown PDF action: '{action}'. Try: summarize, extract_text, info, to_word"
@@ -321,18 +342,16 @@ def _process_text_doc(path: Path, file_type: str, action: str,
 
 def _process_data(path: Path, file_type: str, action: str,
                   params: dict, speak=None) -> str:
-    try:
-        import pandas as pd
-    except ImportError:
+    if not pandas:
         return "pandas not installed. Run: pip install pandas openpyxl"
 
     action = action or "analyze"
 
     try:
         if file_type == "csv":
-            df = pd.read_csv(path, encoding="utf-8", errors="replace")
+            df = pandas.read_csv(path, encoding="utf-8", errors="replace")
         else:
-            df = pd.read_excel(path)
+            df = pandas.read_excel(path)
     except Exception as e:
         return f"Could not read file: {e}"
 
@@ -446,16 +465,14 @@ def _process_json(path: Path, action: str, params: dict, speak=None) -> str:
             return f"AI processing failed: {e}"
 
     if action == "to_csv":
-        try:
-            import pandas as pd
-            if isinstance(data, list):
-                df  = pd.DataFrame(data)
-                out = _output_path(path, "converted", ".csv")
-                df.to_csv(out, index=False)
-                return f"Converted to CSV. Saved: {out.name}"
-            return "JSON must be an array of objects to convert to CSV."
-        except ImportError:
+        if not pandas:
             return "pandas not installed."
+        if isinstance(data, list):
+            df  = pandas.DataFrame(data)
+            out = _output_path(path, "converted", ".csv")
+            df.to_csv(out, index=False)
+            return f"Converted to CSV. Saved: {out.name}"
+        return "JSON must be an array of objects to convert to CSV."
 
     return _process_json(path, "analyze", {"instruction": action})
 
@@ -522,15 +539,18 @@ def _process_audio(path: Path, action: str, params: dict, speak=None) -> str:
 
     if action == "info":
         try:
-            from pydub import AudioSegment
-            audio    = AudioSegment.from_file(path)
-            duration = len(audio) / 1000
-            mins, secs = divmod(int(duration), 60)
-            return (f"Audio: {mins}m {secs}s, "
-                    f"{audio.channels} ch, "
-                    f"{audio.frame_rate}Hz, "
-                    f"{_file_size_str(path)}")
-        except ImportError:
+            if pydub:
+                AudioSegment = pydub.AudioSegment
+                audio    = AudioSegment.from_file(path)
+                duration = len(audio) / 1000
+                mins, secs = divmod(int(duration), 60)
+                return (f"Audio: {mins}m {secs}s, "
+                        f"{audio.channels} ch, "
+                        f"{audio.frame_rate}Hz, "
+                        f"{_file_size_str(path)}")
+            else:
+                raise ImportError
+        except (ImportError, AttributeError):
             return f"Audio file: {_file_size_str(path)} (install pydub for more info)"
         except Exception as e:
             return f"Info failed: {e}"
@@ -560,12 +580,15 @@ def _process_audio(path: Path, action: str, params: dict, speak=None) -> str:
     if action == "convert":
         fmt = params.get("format", "mp3").lstrip(".")
         try:
-            from pydub import AudioSegment
-            audio = AudioSegment.from_file(path)
-            out   = _output_path(path, "converted", f".{fmt}")
-            audio.export(out, format=fmt)
-            return f"Converted to {fmt.upper()}. Saved: {out.name}"
-        except ImportError:
+            if pydub:
+                AudioSegment = pydub.AudioSegment
+                audio = AudioSegment.from_file(path)
+                out   = _output_path(path, "converted", f".{fmt}")
+                audio.export(out, format=fmt)
+                return f"Converted to {fmt.upper()}. Saved: {out.name}"
+            else:
+                raise ImportError
+        except (ImportError, AttributeError):
             return "pydub not installed. Run: pip install pydub"
         except Exception as e:
             return f"Convert failed: {e}"
@@ -574,14 +597,17 @@ def _process_audio(path: Path, action: str, params: dict, speak=None) -> str:
         start = float(params.get("start", 0))
         end   = float(params.get("end",   0))
         try:
-            from pydub import AudioSegment
-            audio   = AudioSegment.from_file(path)
-            end_ms  = int(end * 1000)   if end   else len(audio)
-            trimmed = audio[int(start * 1000):end_ms]
-            out     = _output_path(path, f"trim_{int(start)}s_{int(end)}s")
-            trimmed.export(out, format=path.suffix.lstrip("."))
-            return f"Trimmed audio ({int(start)}s–{int(end)}s). Saved: {out.name}"
-        except ImportError:
+            if pydub:
+                AudioSegment = pydub.AudioSegment
+                audio   = AudioSegment.from_file(path)
+                end_ms  = int(end * 1000)   if end   else len(audio)
+                trimmed = audio[int(start * 1000):end_ms]
+                out     = _output_path(path, f"trim_{int(start)}s_{int(end)}s")
+                trimmed.export(out, format=path.suffix.lstrip("."))
+                return f"Trimmed audio ({int(start)}s–{int(end)}s). Saved: {out.name}"
+            else:
+                raise ImportError
+        except (ImportError, AttributeError):
             return "pydub not installed."
         except Exception as e:
             return f"Trim failed: {e}"

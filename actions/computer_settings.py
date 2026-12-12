@@ -1,6 +1,7 @@
 # pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
 # pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 #computer_settings.py
+import difflib
 import json
 import re
 import sys
@@ -811,7 +812,6 @@ def _detect_action(description: str) -> dict:
             return {"action": action, "value": None}
 
     # 4. Fuzzy match on the action names — catches "fullscren", "volumeup".
-    import difflib
     close = difflib.get_close_matches(norm, sorted(known), n=1, cutoff=0.72)
     if close:
         return {"action": close[0], "value": None}
@@ -827,7 +827,6 @@ def _detect_action(description: str) -> dict:
 def _suggest(description: str) -> str:
     """What to tell the model when nothing matched. Names real actions so its
     retry lands, instead of the old 'Unknown action' dead end."""
-    import difflib
     near = difflib.get_close_matches(_normalise(description),
                                      sorted(ACTION_MAP), n=5, cutoff=0.3)
     hint = ", ".join(near) if near else ", ".join(sorted(ACTION_MAP)[:12])

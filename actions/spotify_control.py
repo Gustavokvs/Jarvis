@@ -11,9 +11,12 @@ import json
 import subprocess
 import sys
 import time
+import webbrowser
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote
 
+import pyautogui
 import requests
 
 from core import outcome
@@ -167,7 +170,6 @@ def _spotify_local_control(action: str, params: dict) -> str:
 
         # Fallback: simulate space key
         try:
-            import pyautogui
             pyautogui.press("playpause")
             return outcome.done("spotify_control", "Spotify: play/pause via tecla de mídia")
         except Exception:
@@ -178,7 +180,6 @@ def _spotify_local_control(action: str, params: dict) -> str:
         if result is not None:
             return outcome.done("spotify_control", "Spotify: pausado ⏸️ (via API local)")
         try:
-            import pyautogui
             pyautogui.press("playpause")
             return outcome.done("spotify_control", "Spotify: play/pause via tecla de mídia")
         except Exception:
@@ -189,7 +190,6 @@ def _spotify_local_control(action: str, params: dict) -> str:
         if result is not None:
             return outcome.done("spotify_control", "Spotify: próxima faixa ⏭️")
         try:
-            import pyautogui
             pyautogui.press("nexttrack")
             return outcome.done("spotify_control", "Spotify: próxima via tecla de mídia")
         except Exception:
@@ -200,7 +200,6 @@ def _spotify_local_control(action: str, params: dict) -> str:
         if result is not None:
             return outcome.done("spotify_control", "Spotify: faixa anterior ⏮️")
         try:
-            import pyautogui
             pyautogui.press("prevtrack")
             return outcome.done("spotify_control", "Spotify: anterior via tecla de mídia")
         except Exception:
@@ -236,7 +235,6 @@ def _spotify_local_control(action: str, params: dict) -> str:
         # Add to playlist via local API (requires OAuth, usually not available locally)
         # Fallback: open playlist in browser
         try:
-            import webbrowser
             webbrowser.open(f"spotify:playlist:{playlist_id}")
             return outcome.done(
                 "spotify_control",
@@ -268,9 +266,6 @@ def spotify_search_play(
 
     # Try to open spotify: URI directly (works if Spotify is installed)
     try:
-        import webbrowser
-        # Search URI format: spotify:search:<encoded_query>
-        from urllib.parse import quote
         search_uri = f"spotify:search:{quote(query)}"
         webbrowser.open(search_uri)
         return outcome.done(
@@ -297,7 +292,6 @@ def spotify_playlist(
 
     if action == "listar" or action == "list":
         try:
-            import webbrowser
             webbrowser.open("spotify:playlist:library")
             return outcome.done("spotify_playlist", "Abri suas playlists no Spotify.")
         except Exception as e:
@@ -308,8 +302,6 @@ def spotify_playlist(
         if not nome:
             return outcome.failed("spotify_playlist", "Nome da playlist não fornecido.")
         try:
-            import webbrowser
-            from urllib.parse import quote
             webbrowser.open(f"spotify:create-playlist:{quote(nome)}")
             return outcome.done("spotify_playlist", f"Abri criação de playlist '{nome}' no Spotify.")
         except Exception as e:

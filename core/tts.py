@@ -15,17 +15,38 @@ import queue as _queue
 import threading
 from typing import Callable, Optional
 
-import numpy as np
-import sounddevice as sd
+# Lazy imports for heavy modules
+from core.lazyimport import LazyModule, installed
+
+_NUMPY = installed("numpy")
+_SOUNDDEVICE = installed("sounddevice")
+_MINIAUDIO = installed("miniaudio")
+_EDGE_TTS = installed("edge_tts")
+_KOKORO = installed("kokoro")
+_TORCH = installed("torch")
+_TRANSFORMERS = installed("transformers")
+
+numpy = LazyModule("numpy") if _NUMPY else None
+sounddevice = LazyModule("sounddevice") if _SOUNDDEVICE else None
+miniaudio = LazyModule("miniaudio") if _MINIAUDIO else None
+edge_tts = LazyModule("edge_tts") if _EDGE_TTS else None
+kokoro = LazyModule("kokoro") if _KOKORO else None
+torch = LazyModule("torch") if _TORCH else None
+transformers = LazyModule("transformers") if _TRANSFORMERS else None
+
+# USE_TF=0 stops transformers from importing TensorFlow (saves 4-8 s startup).
+# Do NOT set USE_TORCH or USE_JAX explicitly — forcing those values breaks
+# transformers' lazy-loader on certain versions, causing AutoModel and other
+# classes to vanish from the public namespace.  Auto-detection is reliable.
+os.environ.setdefault("USE_TF", "0")
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
 # Lazy import to avoid circular dependency
 def _get_output_device():
     """Get the configured output device index for TTS playback."""
     try:
-        from core import audio_devices
-        from memory.config_manager import get_output_device
-        name = get_output_device()
-        return audio_devices.resolve(name, "output")
+        from core.audio_devices import get_output_device_index
+        return get_output_device_index()
     except Exception:
         return None
 
@@ -43,7 +64,7 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 # Audio playback helpers
 # ---------------------------------------------------------------------------
 
-def _to_numpy(samples) -> np.ndarray:
+def _to_numpy(samples):
     """Convert samples to float32 numpy array.
 
     Handles both numpy arrays and PyTorch tensors (Kokoro >= 0.9).
@@ -52,34 +73,33 @@ def _to_numpy(samples) -> np.ndarray:
     when numpy 2.x is installed.  The .tolist() fallback always works regardless
     of PyTorch / numpy version pairing.
     """
+    if not numpy:
+        raise RuntimeError("numpy not installed")
     if hasattr(samples, "detach"):                  # PyTorch tensor
         t = samples.detach().cpu().float()
         try:
             return t.numpy()                        # fast path (compatible versions)
         except RuntimeError:
             # PyTorch/numpy version mismatch — convert via Python list (always safe)
-            return np.asarray(t.tolist(), dtype=np.float32)
-    return np.asarray(samples, dtype=np.float32)
+            return numpy.asarray(t.tolist(), dtype=numpy.float32)
+    return numpy.asarray(samples, dtype=numpy.float32)
 
 
-def _compress_silence(
-    arr: np.ndarray,
-    sample_rate: int    = 24_000,
-    max_silence_ms: int = 500,    # cap punctuation pauses — keeps natural rhythm
-    threshold: float    = 0.003,  # RMS below this = silence; lower = less clipping
-) -> np.ndarray:
+def _compress_silence(arr, sample_rate: int = 24_000, max_silence_ms: int = 500, threshold: float = 0.003):
     """
     Shorten Kokoro's very long punctuation pauses (1-2 s → ≤500 ms).
     Conservative settings preserve natural prosody; only trims extreme pauses.
     """
+    if not numpy:
+        raise RuntimeError("numpy not installed")
     max_samp  = int(max_silence_ms * sample_rate / 1000)
     frame_len = 240                   # ~10 ms at 24 kHz
-    out: list[np.ndarray] = []
+    out = []
     silent_acc = 0
 
     for i in range(0, len(arr), frame_len):
         chunk = arr[i : i + frame_len]
-        if np.sqrt(np.mean(chunk ** 2) + 1e-12) < threshold:
+        if numpy.sqrt(numpy.mean(chunk ** 2) + 1e-12) < threshold:
             silent_acc += len(chunk)
             if silent_acc <= max_samp:
                 out.append(chunk)
@@ -87,7 +107,7 @@ def _compress_silence(
             silent_acc = 0
             out.append(chunk)
 
-    return np.concatenate(out) if out else arr
+    return numpy.concatenate(out) if out else arr
 
 
 def _play_np(samples, sample_rate: int, volume: float = 1.0, stop_event: Optional[threading.Event] = None) -> None:
@@ -101,12 +121,14 @@ def _play_np(samples, sample_rate: int, volume: float = 1.0, stop_event: Optiona
         volume: Volume multiplier (0.0 to 1.0)
         stop_event: Optional event to signal early stop (for interruption)
     """
+    if not sounddevice or not numpy:
+        raise RuntimeError("sounddevice/numpy not installed")
     arr = _to_numpy(samples)
     if volume != 1.0:
-        arr = np.clip(arr * volume, -1.0, 1.0)
+        arr = numpy.clip(arr * volume, -1.0, 1.0)
     device = _get_output_device()
 
-    stream = sd.OutputStream(
+    stream = sounddevice.OutputStream(
         samplerate=sample_rate,
         channels=1 if arr.ndim == 1 else arr.shape[1],
         dtype='float32',
@@ -141,15 +163,16 @@ def _play_audio_bytes(audio_bytes: bytes, volume: float = 1.0, stop_event: Optio
         volume: Volume multiplier (0.0 to 1.0)
         stop_event: Optional event to signal early stop (for interruption)
     """
-    import miniaudio
+    if not miniaudio:
+        raise RuntimeError("miniaudio not installed. Run: pip install miniaudio")
     decoded = miniaudio.decode(
         audio_bytes,
         output_format=miniaudio.SampleFormat.FLOAT32,
         nchannels=1,
     )
-    samples = np.array(decoded.samples, dtype=np.float32)
+    samples = numpy.array(decoded.samples, dtype=numpy.float32)
     if volume != 1.0:
-        samples = np.clip(samples * volume, -1.0, 1.0)
+        samples = numpy.clip(samples * volume, -1.0, 1.0)
 
     _play_np(samples, decoded.sample_rate, volume=1.0, stop_event=stop_event)
 
@@ -174,7 +197,8 @@ class EdgeTTSEngine:
             _play_audio_bytes(audio_bytes, volume=volume, stop_event=stop_event)
 
     async def _synth(self, text: str) -> bytes:
-        import edge_tts
+        if not edge_tts:
+            raise RuntimeError("edge_tts not installed. Run: pip install edge-tts")
         comm = edge_tts.Communicate(text, self.voice)
         buf  = bytearray()
         async for chunk in comm.stream():
@@ -207,6 +231,8 @@ def _import_kokoro_pipeline():
     import sys
 
     def _try_import():
+        if not kokoro:
+            raise ImportError("kokoro not installed")
         from kokoro import KPipeline  # noqa: PLC0415
         return KPipeline
 
@@ -299,20 +325,22 @@ class KokoroTTSEngine:
 
         # Prefer GPU — Kokoro on CUDA is ~10x faster than CPU.
         try:
-            import torch
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            if device == "cpu":
-                import os as _os
-                n_threads = max(1, min(4, (_os.cpu_count() or 4) // 2))
-                try:
-                    torch.set_num_threads(n_threads)
-                    torch.set_num_interop_threads(2)
-                except RuntimeError:
-                    pass
-                print(
-                    f"[TTS] Kokoro on CPU — for faster speech install CUDA PyTorch:\n"
-                    "      pip install torch --index-url https://download.pytorch.org/whl/cu118"
-                )
+            if torch:
+                device = "cuda" if torch.cuda.is_available() else "cpu"
+                if device == "cpu":
+                    import os as _os
+                    n_threads = max(1, min(4, (_os.cpu_count() or 4) // 2))
+                    try:
+                        torch.set_num_threads(n_threads)
+                        torch.set_num_interop_threads(2)
+                    except RuntimeError:
+                        pass
+                    print(
+                        f"[TTS] Kokoro on CPU — for faster speech install CUDA PyTorch:\n"
+                        "      pip install torch --index-url https://download.pytorch.org/whl/cu118"
+                    )
+            else:
+                device = "cpu"
         except Exception:
             device = "cpu"
 
@@ -374,7 +402,7 @@ class KokoroTTSEngine:
         # With a producer/consumer pair, chunk N+1 synthesises WHILE chunk N
         # plays, cutting perceived latency by the playback duration of all but
         # the last chunk (typically 1-3 s on multi-sentence responses).
-        audio_q: "_queue.Queue[np.ndarray | None]" = _queue.Queue(maxsize=4)
+        audio_q: "_queue.Queue[numpy.ndarray | None]" = _queue.Queue(maxsize=4)
         synth_error: list[Exception] = []
 
         def _synth():
@@ -515,7 +543,7 @@ class TTSPlayer:
         """Stop current playback immediately."""
         if self._stop_event:
             self._stop_event.set()
-        sd.stop()
+        sounddevice.stop()
         with self._lock:
             self._playing = False
         if self._interrupt_manager:

@@ -218,11 +218,15 @@ class VisemeStream:
     # short (it is trailing off).
     _MIN_STEP = 0.045
     _MAX_STEP = 0.105
+    # Max queue size: at 50 frames/sec (20ms hop), 600 = ~12 seconds of audio
+    # Configurable to handle different speech rates and buffer sizes
+    _MAX_QUEUE_SIZE = 600
 
-    def __init__(self) -> None:
+    def __init__(self, max_queue_size: int = _MAX_QUEUE_SIZE) -> None:
         self._q: deque[tuple[str, float]] = deque()
         self._cur = ("REST", 1.0)
         self._carry = 0.0
+        self._max_queue_size = max_queue_size
 
     def reset(self) -> None:
         self._q.clear()

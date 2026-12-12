@@ -51,6 +51,7 @@ import sys
 import time
 from typing import Any, AsyncIterator, Optional
 
+from . import audio as _a
 from . import schema
 from .base import DEFAULT_CAPS, FunctionCall, Msg
 
@@ -269,7 +270,6 @@ class PipelineEngine:
 
     async def _watch_for_turn_end(self, frame: bytes) -> None:
         """Decide from the audio whether the user has finished speaking."""
-        from . import audio as _a
 
         samples = _a.to_float32(frame)
         if samples.size == 0:
@@ -604,7 +604,6 @@ class PipelineEngine:
         text = _speakable(text)
         if not text.strip():
             return
-        from . import audio as _a
         from memory.config_manager import get_tts_volume
 
         # Reload TTS volume from config at runtime (allows runtime volume changes via mudar_volume)
@@ -784,7 +783,6 @@ class PipelineEngine:
         if self._stt is None or not self._mic:
             return ""
         pcm, self._mic, self._mic_bytes = b"".join(self._mic), [], 0
-        from . import audio as _a
 
         self._timing = {"heard_s": _a.duration_s(pcm, sample_rate)}
         t0 = time.monotonic()

@@ -60,6 +60,9 @@ WHY THERE ARE TWO BUDGETS AND NOT ONE
 """
 from __future__ import annotations
 
+import json
+import sys
+from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 # Gemini-only declaration keys. Dropped for every other vendor — see the module
@@ -382,7 +385,6 @@ def compact(decl: Any) -> Any:
 def payload_size(decls: Iterable[Any]) -> int:
     """Characters a set of declarations costs on the wire. Used by the settings
     panel so a budget is a number the user can see rather than a promise."""
-    import json
     total = 0
     for d in decls:
         name, desc, params = _parts(d)
@@ -398,10 +400,6 @@ def payload_size(decls: Iterable[Any]) -> int:
 #      python -m providers.schema
 # ─────────────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
-    import json
-    import sys
-    from pathlib import Path
-
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
     decls: list[Any] = []

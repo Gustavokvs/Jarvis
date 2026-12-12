@@ -34,6 +34,7 @@ NO LANGUAGE PARAMETER IS SENT
 from __future__ import annotations
 
 import asyncio
+import httpx
 import json
 from importlib.util import find_spec
 from typing import AsyncIterator
@@ -99,8 +100,6 @@ class ElevenLabsTTS:
                     yield piece
 
     async def speak(self, text: str, voice: str = "") -> AsyncIterator[bytes]:
-        import httpx
-
         if voice:
             self.voice_id = voice
         if not self.key:
@@ -153,7 +152,6 @@ class ElevenLabsTTS:
     # ── for the panel ────────────────────────────────────────────────────────
     def voices(self) -> list[tuple[str, str]]:
         """(id, name) for every voice on the account."""
-        import httpx
         with httpx.Client(timeout=15.0) as cl:
             r = cl.get(f"{API}/voices", headers={"xi-api-key": self.key})
             if r.status_code >= 400:

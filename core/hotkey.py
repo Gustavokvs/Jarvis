@@ -31,6 +31,7 @@ reports `scope == "window"` and the Qt shortcut carries it.
 
 from __future__ import annotations
 
+import ctypes
 import platform
 import threading
 import time
@@ -132,7 +133,6 @@ class PushToTalk:
 
     def _can_poll(self) -> bool:
         try:
-            import ctypes
             ctypes.windll.user32.GetAsyncKeyState  # noqa: B018 — presence check
             return all(k in _VK for k in self._chord)
         except Exception:
@@ -148,7 +148,6 @@ class PushToTalk:
             pass          # a listener fault must never kill the watcher
 
     def _poll_loop(self) -> None:
-        import ctypes
         user32 = ctypes.windll.user32
         codes = [_VK[k] for k in self._chord]
         period = 1.0 / _POLL_HZ

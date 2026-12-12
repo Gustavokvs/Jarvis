@@ -19,6 +19,7 @@ _PENDING_SAVE = False
 _LAST_SAVE_TIME = 0.0
 _SAVE_INTERVAL = 2.0      # segundos entre saves
 _SAVE_THRESHOLD = 4       # número de mensagens novas antes de forçar save
+_MAX_PENDING_SIZE = 100   # Max messages to queue before forcing save
 
 def _do_save(historico):
     """Função interna que efetivamente escreve no disco."""
@@ -43,6 +44,10 @@ def salvar_estado(historico):
     global _PENDING_HISTORY, _PENDING_SAVE, _LAST_SAVE_TIME
 
     with _SAVE_LOCK:
+        # Limit pending history size to prevent memory growth
+        if historico and len(historico) > _MAX_PENDING_SIZE:
+            historico = historico[-_MAX_PENDING_SIZE:]
+
         _PENDING_HISTORY = historico
         _PENDING_SAVE = True
         now = time.monotonic()

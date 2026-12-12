@@ -10,9 +10,12 @@ WhatsApp Web via CDP (Chrome DevTools Protocol) - Conecta no SEU Brave real
 """
 
 import os
+import re
 import time
 import asyncio
 import threading
+import traceback
+import unicodedata
 from pathlib import Path
 from typing import Optional, Dict, Any, Tuple
 
@@ -21,9 +24,11 @@ from core.lazyimport import LazyModule, installed
 
 _PLAYWRIGHT = installed("playwright")
 _PILLOW = installed("PIL")
+_PYPERCLIP = installed("pyperclip")
 
 playwright = LazyModule("playwright.async_api")
 PILImage = LazyModule("PIL.Image")
+pyperclip = LazyModule("pyperclip") if _PYPERCLIP else None
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PREVIEW_DIR = BASE_DIR / "temp" / "whatsapp_previews"
@@ -213,8 +218,6 @@ class WhatsAppCDPSession:
 
     def _names_match(self, search_name: str, found_name: str) -> bool:
         """Match flexível: nomes (ignora case, acentos, emojis, espaços) + telefones (só dígitos)."""
-        import unicodedata
-        import re
 
         def normalize_text(s: str) -> str:
             # Remove acentos, emojis, normaliza espaços, lowercase
@@ -483,7 +486,6 @@ class WhatsAppCDPSession:
 
         except Exception as e:
             print(f"[WhatsAppCDP] Erro ao carregar WhatsApp: {e}")
-            import traceback
             traceback.print_exc()
             return False
 
@@ -560,7 +562,6 @@ class WhatsAppCDPSession:
 
         except Exception as e:
             print(f"[WhatsAppCDP] ❌ Timeout/erro no QR: {e}")
-            import traceback
             traceback.print_exc()
             return False
 
@@ -598,13 +599,15 @@ class WhatsAppCDPSession:
             # USA CLIPBOARD PARA COLAR NOME DO CONTATO (muito mais rápido que digitar)
             # Evita roubo de foco porque não usa keyboard.type caractere por caractere
             try:
-                import pyperclip
-                pyperclip.copy(contact_name)
-                await asyncio.sleep(0.1)
-                # Ctrl+V para colar
-                await self.page.keyboard.press("Control+v")
-                print(f"[WhatsAppCDP] ✅ Contato colado via clipboard: {contact_name}")
-            except ImportError:
+                if pyperclip:
+                    pyperclip.copy(contact_name)
+                    await asyncio.sleep(0.1)
+                    # Ctrl+V para colar
+                    await self.page.keyboard.press("Control+v")
+                    print(f"[WhatsAppCDP] ✅ Contato colado via clipboard: {contact_name}")
+                else:
+                    raise ImportError
+            except (ImportError, AttributeError):
                 # Fallback: digita se pyperclip não disponível
                 print(f"[WhatsAppCDP] ⚠️ pyperclip não disponível, digitando caractere por caractere")
                 if tag_name in ("input", "textarea") or await search_box.get_attribute("contenteditable") == "true":
@@ -618,7 +621,6 @@ class WhatsAppCDPSession:
             contact_item = None
 
             # Prepara versão só-dígitos para busca de telefone (WhatsApp formata diferente)
-            import re
             search_digits = re.sub(r'\D', '', contact_name)
             has_text = search_digits if search_digits and len(search_digits) >= 8 else contact_name
 
@@ -826,7 +828,6 @@ class WhatsAppCDPSession:
             return True
         except Exception as e:
             print(f"[WhatsAppCDP] Erro ao buscar '{contact_name}': {e}")
-            import traceback
             traceback.print_exc()
             return False
 
@@ -851,12 +852,14 @@ class WhatsAppCDPSession:
 
             # USA CLIPBOARD PARA COLAR MENSAGEM (evita digitação caractere por caractere)
             try:
-                import pyperclip
-                pyperclip.copy(message)
-                await asyncio.sleep(0.1)
-                await self.page.keyboard.press("Control+v")
-                print(f"[WhatsAppCDP] ✅ Mensagem colada via clipboard ({len(message)} chars)")
-            except ImportError:
+                if pyperclip:
+                    pyperclip.copy(message)
+                    await asyncio.sleep(0.1)
+                    await self.page.keyboard.press("Control+v")
+                    print(f"[WhatsAppCDP] ✅ Mensagem colada via clipboard ({len(message)} chars)")
+                else:
+                    raise ImportError
+            except (ImportError, AttributeError):
                 # Fallback: digita se pyperclip não disponível
                 print(f"[WhatsAppCDP] ⚠️ pyperclip não disponível, digitando...")
                 await msg_input.fill("")
@@ -867,7 +870,6 @@ class WhatsAppCDPSession:
             return True
         except Exception as e:
             print(f"[WhatsAppCDP] Erro ao digitar: {e}")
-            import traceback
             traceback.print_exc()
             return False
 
@@ -938,7 +940,6 @@ class WhatsAppCDPSession:
 
         except Exception as e:
             print(f"[WhatsAppCDP] Erro no screenshot: {e}")
-            import traceback
             traceback.print_exc()
             return False
 
@@ -1037,7 +1038,6 @@ class WhatsAppCDPSession:
                         print(f"[WhatsAppCDP] JS fallback falhou: {result.get('error')}")
                 except Exception as e:
                     print(f"[WhatsAppCDP] Erro no fallback JS: {e}")
-                    import traceback
                     traceback.print_exc()
 
                 # Último recurso: Enter via keyboard do Playwright
@@ -1053,7 +1053,6 @@ class WhatsAppCDPSession:
                 return False
         except Exception as e:
             print(f"[WhatsAppCDP] Erro ao enviar: {e}")
-            import traceback
             traceback.print_exc()
             return False
 
@@ -1326,7 +1325,6 @@ def _show_preview_popup_and_handle(preview_path: Path, destinatario: str, mensag
                         _notify_failed(player, "Erro ao exibir preview")
                 except Exception as e:
                     print(f"[WhatsAppCDP] Erro ao processar resultado do popup: {e}")
-                    import traceback
                     traceback.print_exc()
                     _notify_failed(player, f"Erro: {e}")
                 finally:
@@ -1338,7 +1336,6 @@ def _show_preview_popup_and_handle(preview_path: Path, destinatario: str, mensag
 
     except Exception as e:
         print(f"[WhatsAppCDP] Erro ao abrir popup de preview: {e}")
-        import traceback
         traceback.print_exc()
         _notify_failed(player, f"Erro ao abrir preview: {e}")
 
@@ -1529,7 +1526,6 @@ def _handle_enviar(player) -> str:
                     _notify_failed(player, "Falha ao enviar")
             except Exception as e:
                 _notify_failed(player, f"Erro ao enviar: {e}")
-                import traceback
                 traceback.print_exc()
             finally:
                 _send_lock.release()

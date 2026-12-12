@@ -60,7 +60,7 @@ class SecureMemory:
                 if line.strip() and not line.startswith("Volume"):
                     volume_id = line.strip()
                     break
-        except:
+        except Exception:
             pass
 
         # Combina tudo
@@ -227,7 +227,7 @@ class SecureMemory:
             encrypted = SECURE_FILE.read_bytes()
             output_path.write_bytes(encrypted)
             return True
-        except:
+        except Exception:
             return False
 
     def import_encrypted(self, input_path: Path) -> bool:

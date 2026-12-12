@@ -2,10 +2,13 @@
 # pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
 #web_search.py
 import json
+import re
 import sys
 import threading
 import time
 from pathlib import Path
+
+from core import gemini
 
 # ── Gemini grounding quota circuit breaker ────────────────────────────────────
 # The google_search grounding tool has its own small quota, separate from plain
@@ -83,8 +86,6 @@ def _get_api_key() -> str:
 def _gemini_search(query: str) -> str:
     if not _gemini_available():
         raise _QuotaCooldown("Gemini grounding is in quota cooldown")
-
-    from core import gemini
 
     # Grounded search reads a live page, so it gets a longer deadline than the
     # default — but it still HAS one, and it still walks the fallback ladder.
@@ -207,9 +208,6 @@ def _gemini_headlines(n: int = 5) -> tuple[list[str], str]:
     Optimised for speed: minimal prompt + strict token cap.
     Returns (headline_list, raw_text_for_display).
     """
-    import re
-    from core import gemini
-
     response = gemini.call(
         f"Current world news: {n} headlines. Numbered list, titles only.",
         tier=gemini.SEARCH,

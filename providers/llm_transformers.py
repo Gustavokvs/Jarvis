@@ -11,12 +11,16 @@ import json
 from importlib.util import find_spec
 from typing import Any, AsyncIterator, Optional
 
-try:
-    from transformers import AutoModelForCausalLM, AutoTokenizer
-    import torch
-    HAS_TRANSFORMERS = True
-except ImportError:
-    HAS_TRANSFORMERS = False
+# Lazy imports for heavy modules
+from core.lazyimport import LazyModule, installed
+
+_TRANSFORMERS = installed("transformers")
+_TORCH = installed("torch")
+
+transformers = LazyModule("transformers") if _TRANSFORMERS else None
+torch = LazyModule("torch") if _TORCH else None
+
+HAS_TRANSFORMERS = _TRANSFORMERS and _TORCH
 
 from .base import DEFAULT_CAPS, Field, FunctionCall
 
@@ -102,7 +106,7 @@ class TransformersLLM:
         self.model_id = (cfg.get("model_id") or DEFAULT_MODEL).strip()
         self._model = None
         self._tokenizer = None
-        self._device = "cuda" if torch.cuda.is_available() else "cpu"
+        self._device = "cuda" if (torch and torch.cuda.is_available()) else "cpu"
         self._load_lock = asyncio.Lock()
         self._loaded = False
 
@@ -195,6 +199,11 @@ class TransformersLLM:
                 raise
 
     def _load_blocking(self) -> None:
+        if not transformers or not torch:
+            raise RuntimeError("transformers/torch not loaded")
+        AutoTokenizer = transformers.AutoTokenizer
+        AutoModelForCausalLM = transformers.AutoModelForCausalLM
+
         self._tokenizer = AutoTokenizer.from_pretrained(self.model_id, trust_remote_code=True)
 
         # Use eager attention implementation to avoid flash-attention issues
@@ -284,6 +293,8 @@ class TransformersLLM:
         yielded_text = ""
 
         # Use streamer for real-time tokens
+        if not transformers:
+            raise RuntimeError("transformers not loaded")
         from transformers import TextIteratorStreamer
         from threading import Thread
 
