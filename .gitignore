@@ -6,6 +6,7 @@
 
 # ── Secrets. Committing any of these publishes them. ──────────────────────────
 config/api_keys.json          # your Gemini API key, plus per-plugin credentials
+config/security.json          # machine-specific crypto config (salt, pwd_hash)
 config/certs/                 # the dashboard's TLS private key and certificate
 config/whatsapp_web/          # a LINKED WhatsApp session — committing it hands
                               # somebody your WhatsApp account, not just a key
@@ -62,3 +63,6 @@ whatsapp_session/
 memory/secure/
 *.bak
 ultimo_crash.log
+
+# ── Arquivos de teste locais ──────────────────────────────────────────────────
+test_*.py
