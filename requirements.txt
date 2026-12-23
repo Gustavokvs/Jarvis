@@ -41,6 +41,9 @@ yt-dlp
 pyautogui
 pyperclip
 
+# ── Voice Interrupt (barge-in) ────────────────────────────────────────────────
+webrtcvad>=2.0,<3              # VAD for barge-in detection during TTS
+
 # ── Vision & media ────────────────────────────────────────────────────────────
 pillow>=10,<13
 opencv-python>=4.8,<5
@@ -97,6 +100,14 @@ PyPDF2                       # file_processor — PDF fallback reader
 python-docx                  # file_processor — .docx reading
 pynvml                       # system_monitor + the HUD's GPU meter (NVIDIA)
 
+# ── Local RAG (semantic search in local files) ────────────────────────────────
+sentence-transformers>=2.2,<4  # BGE-M3 embeddings (50+ languages)
+faiss-cpu>=1.7,<2              # FAISS vector store (CPU)
+watchdog>=3,<5                 # File system watcher for incremental indexing
+pymupdf>=1.23,<2               # PyMuPDF (fitz) — fast PDF text extraction
+striprtf>=0.0.21,<1            # RTF text extraction
+odfpy>=1.4,<2                  # ODT text extraction
+
 # ── Optional: heavy extras, install only if you want the feature ──────────────
 # Left out on purpose — together they are several hundred megabytes, which is a
 # lot to download for a fresh clone that may never use them.
@@ -109,6 +120,8 @@ pynvml                       # system_monitor + the HUD's GPU meter (NVIDIA)
 # ── Missing dependencies (blockers for fresh clones) ────────────────────────────
 # These are imported by the codebase but were not declared — fresh clones fail.
 # (All now declared in their respective sections above)
+
+croniter                       # scheduler — scheduled tasks with cron syntax
 
 # ── Optional: running the assistant on your own models ───────────────────────
 # ⚙ → ENGINE & PROVIDERS lets you replace Gemini Live with your own speech

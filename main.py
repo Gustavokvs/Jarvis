@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-import numpy as np
+import numpy as np  # type: ignore[import-not-found]
 from ui import JarvisUI
 
 
@@ -100,14 +100,12 @@ from memory.config_manager import (
     get_brief_enabled,
     get_media_resolution,
     get_proactive_audio_enabled,
-    get_push_to_talk_enabled,
     get_thinking_enabled,
     get_turn_tuning,
     get_tts_volume,
     get_voice,
     get_wake_word_enabled,
     save_wake_word_enabled,
-    save_output_device,
     get_input_device,
     get_output_device,
     get_provider_mode,
@@ -121,10 +119,10 @@ from core import confirm as confirm_gate
 from core import audio_devices
 from core.echo import EchoGuard
 from core.viseme import VisemeStream
-from core.confidence import assess_confidence, format_confidence_label, RiskLevel
+from core.confidence import assess_confidence, format_confidence_label
 from core.verification import verify_claims, format_verification_for_response
-from core.learning import process_user_message, post_response_hook, get_learning_stats
-from memory.semantic_memory import initialize_semantic_memory, get_related_memories, hybrid_search
+from core.learning import process_user_message, post_response_hook
+from memory.semantic_memory import initialize_semantic_memory, get_related_memories
 from core.wake_word import (
     WakeWordDetector,
     is_ready as wake_is_ready,
@@ -135,9 +133,10 @@ from core.memoria_curta import salvar_estado, carregar_estado, flush
 
 # ── Shared STT for Voice Interrupt (VAD disabled for short phrases) ────────────
 # Defined once at module level to avoid duplicate class definitions
+WhisperSTTNoVAD: "type[WhisperSTT] | None" = None
 try:
     from providers.stt_whisper import WhisperSTT
-    class WhisperSTTNoVAD(WhisperSTT):
+    class _WhisperSTTNoVAD(WhisperSTT):
         """Whisper STT with VAD filter disabled for reliable short-phrase detection."""
         def _transcribe_blocking(self, samples):
             segments, info = self._model.transcribe(
@@ -154,9 +153,10 @@ try:
                 text,
             )
             return text
+    WhisperSTTNoVAD = _WhisperSTTNoVAD
 except Exception:
     # Fallback if provider not available
-    WhisperSTTNoVAD = None
+    pass
 
 # ── Circuit Breaker for background tasks ──────────────────────────────────────
 class CircuitBreaker:
@@ -921,113 +921,6 @@ class JarvisLive:
         self._session_lock = threading.Lock()      # Protects session/out_queue
         self._speaking_lock = threading.Lock()     # Protects _is_speaking (for audio callback)
 
-    # ── Thread-safe state accessors ────────────────────────────────────────────
-    def _get_awake(self) -> bool:
-        with self._state_lock:
-            return self._awake
-
-    def _set_awake(self, value: bool) -> None:
-        with self._state_lock:
-            self._awake = value
-
-    def _get_is_speaking(self) -> bool:
-        with self._speaking_lock:
-            return self._is_speaking
-
-    def _set_is_speaking(self, value: bool) -> None:
-        with self._speaking_lock:
-            self._is_speaking = value
-
-    def _get_interrupted(self) -> bool:
-        with self._state_lock:
-            return self._interrupted
-
-    def _set_interrupted(self, value: bool) -> None:
-        with self._state_lock:
-            self._interrupted = value
-
-    def _get_state(self) -> tuple[bool, bool, bool]:
-        """Atomically get all three state flags."""
-        # Note: _is_speaking uses _speaking_lock, so we acquire both in order
-        with self._state_lock:
-            awake = self._awake
-            interrupted = self._interrupted
-        with self._speaking_lock:
-            speaking = self._is_speaking
-        return awake, speaking, interrupted
-
-    def _set_state_atomic(self, awake: Optional[bool] = None, speaking: Optional[bool] = None, interrupted: Optional[bool] = None) -> None:
-        """Atomically set multiple state flags."""
-        # Note: _is_speaking uses _speaking_lock, so we acquire both in order
-        with self._state_lock:
-            if awake is not None:
-                self._awake = awake
-            if interrupted is not None:
-                self._interrupted = interrupted
-        if speaking is not None:
-            with self._speaking_lock:
-                self._is_speaking = speaking
-
-    # ── Audio callback state accessors (for real-time audio thread) ────────────
-    def _get_audio_state(self) -> tuple[bool, bool, Any, bool, bool]:
-        """Atomically get audio callback state: (awake, wake_enabled, wake_detector, ptt_enabled, phone_active)."""
-        with self._audio_state_lock:
-            return (self._awake, self._wake_enabled, self._wake_detector,
-                    self._ptt_enabled, self._phone_active)
-
-    def _get_interrupt_state(self) -> tuple[Any, bool, Any, bool]:
-        """Atomically get interrupt manager state for callback."""
-        with self._audio_state_lock:
-            if self._interrupt_manager is None:
-                return (None, False, None, False)
-            return (self._interrupt_manager,
-                    self._interrupt_manager._tts_playing,
-                    self._interrupt_manager._detector,
-                    self._interrupt_manager._shared_mic_mode)
-
-    def _get_tail_state(self) -> tuple[float, Any]:
-        """Atomically get echo/tail state."""
-        with self._audio_state_lock:
-            return (self._tail_until, self._echo)
-
-    def _set_tail_until(self, value: float) -> None:
-        with self._audio_state_lock:
-            self._tail_until = value
-
-    def _get_session(self) -> tuple[Any, Any]:
-        """Atomically get session and out_queue."""
-        with self._session_lock:
-            return self.session, self.out_queue
-
-    # ── Lazy module accessors ───────────────────────────────────────────────────
-    @property
-    def _sd(self):
-        """Lazy-load sounddevice."""
-        if self._sd is None:
-            self._sd = _lazy_import("sounddevice")
-        return self._sd
-
-    @property
-    def _genai(self):
-        """Lazy-load google.genai."""
-        if self._genai is None:
-            self._genai = _lazy_import("google.genai")
-        return self._genai
-
-    @property
-    def _gtypes(self):
-        """Lazy-load google.genai.types."""
-        if self._gtypes is None:
-            self._gtypes = _lazy_import("google.genai", "types")
-        return self._gtypes
-
-    @property
-    def _registry(self):
-        """Lazy-load providers.registry."""
-        if self._registry is None:
-            self._registry = _lazy_import("providers.registry")
-        return self._registry
-
         # ── Speech coordination ─────────────────────────────────────────────────
         # Prevents multiple simultaneous voices by serializing speech requests.
         # Background monitors (system, proactive, background) must acquire this
@@ -1093,6 +986,7 @@ class JarvisLive:
         # It is True whenever wake word is OFF, so default behaviour is unchanged.
         self._wake_enabled = get_wake_word_enabled()
         self._set_awake(not self._wake_enabled)
+        print(f"[Wake] Init: wake_enabled={self._wake_enabled}, awake={self._awake}")
         self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
         # Start wake detector immediately if enabled (so it's ready when mic starts)
         if self._wake_enabled:
@@ -1106,13 +1000,6 @@ class JarvisLive:
 
         # ── Persisted TTS volume (from mudar_volume) ────────────────────────────
         self._tts_volume = get_tts_volume()
-
-        # ── Lazy-loaded heavy modules (imported on first access) ──────────────────
-        self._sd = None          # sounddevice
-        self._np = np            # numpy (already loaded, kept for consistency)
-        self._genai = None       # google.genai
-        self._gtypes = None      # google.genai.types
-        self._registry = None    # providers.registry
 
         # ── Dedicated executors for different workload types ────────────────────
         # CPU-bound: RAM optimizer, heavy processing (limited workers)
@@ -1129,130 +1016,115 @@ class JarvisLive:
         self._tool_semaphore = asyncio.Semaphore(6)
         # Separate semaphore for I/O-heavy tools (clipboard, window capture, web requests)
         # These can be slow on multi-monitor setups, so limit separately
-        self._io_tool_semaphore = asyncio.Semaphore(3)
-        # Fast tools that bypass semaphore entirely (sub-100ms operations)
-        self._fast_tools = {
-            "save_memory", "recall_memory", "undo", "system_status",
-            "close_camera", "manage_monitor"
-        }
+        self._io_tool_semaphore = asyncio.Semaphore(4)
 
-        # ── Pre-allocated audio buffers (reused in callbacks to avoid GC pressure) ────
-        self._mic_boosted_buffer = np.zeros(CHUNK_SIZE, dtype=np.int16)
-        self._mic_float_buffer = np.zeros(CHUNK_SIZE, dtype=np.float32)
-        # Pre-allocated for voice interrupt feeding (shared mic mode)
-        self._vint_boosted_buffer = np.zeros(CHUNK_SIZE, dtype=np.int16)
-        self._vint_float_buffer = np.zeros(CHUNK_SIZE, dtype=np.float32)
+    # ── Thread-safe state accessors ────────────────────────────────────────────
+    def _get_awake(self) -> bool:
+        with self._state_lock:
+            return self._awake
 
-        # ── Voice Interruption System ─────────────────────────────────────────
-        # Allows user to interrupt assistant speech by saying "Ramma, para de falar"
-        # Uses phrase-based mode: VAD detects speech → records ~2.5s → STT transcribes → checks for phrase
-        self._interrupt_stt = None  # Whisper STT for interruption (created once, warmed up)
-        try:
-            from core.voice_interrupt import init_voice_interrupt, InterruptConfig
-            self._interrupt_manager = init_voice_interrupt(InterruptConfig(
-                mode="phrase",                    # phrase-based mode (recommended)
-                interrupt_phrases=(               # phrases that trigger interruption
-                    # Primary phrases
-                    "ramma para de falar",
-                    "ramma para",
-                    "ramma, para",               # with comma
-                    "para de falar",
-                    "para ramma",
-                    "calma ramma",
-                    "espera ramma",
-                    "rampa para de falar",       # common misrecognition
-                    # ASR error variations for "Ramma" (Whisper often confuses R/H/G/L/M)
-                    "gama para de falar",
-                    "gama para",
-                    "hama para de falar",
-                    "hama para",
-                    "hamma para de falar",
-                    "hamma para",
-                    "rama para de falar",
-                    "rama para",
-                    "amma para de falar",
-                    "amma para",
-                    "rahma para de falar",
-                    "rahma para",
-                    "lamma para de falar",
-                    "lamma para",
-                    "dama para de falar",
-                    "dama para",
-                    "kama para de falar",
-                    "kama para",
-                    "jama para de falar",
-                    "jama para",
-                    # With "jarvis" variations
-                    "jarvis para de falar",
-                    "jarvis para",
-                    "jarvis, para",
-                    # Additional natural variations
-                    "para ramma agora",
-                    "chega ramma",
-                    "calado ramma",
-                    "silencio ramma",
-                    "para de falar ramma",
-                    "rampa para",
-                    "gama para",
-                    "hama para",
-                ),
-                record_duration_s=1.5,           # seconds to record after speech detected (faster interrupt)
-                min_speech_duration_ms=100,      # min speech before recording (faster response)
-                vad_aggressiveness=2,            # VAD sensitivity (0-3, 2=balanced for boosted audio)
-                mic_gain=1.0,                    # NO additional gain (main callback already applies MIC_GAIN=6.0)
-                min_rms_threshold=0.008,         # min energy threshold (for 6x boosted audio: speech ~0.01-0.1, noise ~0.001-0.005)
-            ))
-            # Register interrupt handler - stops TTS and interrupts current response
-            def _handle_voice_interrupt():
-                print("[VoiceInterrupt] Interrupting current response...")
-                self.interrupt()
-            self._interrupt_manager.register_interrupt_handler(_handle_voice_interrupt)
-            # Enable shared microphone mode - the main mic callback will feed audio
-            self._interrupt_manager.set_shared_mic_mode(True)
-            print("[VoiceInterrupt] [OK] Voice interruption enabled (phrase mode: 'Ramma, para de falar', shared mic)")
+    def _set_awake(self, value: bool) -> None:
+        with self._state_lock:
+            self._awake = value
 
-            # Pre-create and warm up Whisper STT for interruptions (so it's ready immediately)
-            # Runs in background to not block startup, but will be ready before first use
-            self._interrupt_stt_ready = False
-            self._interrupt_stt = None
+    def _get_is_speaking(self) -> bool:
+        with self._speaking_lock:
+            return self._is_speaking
 
-            async def _init_interrupt_stt():
-                try:
-                    if WhisperSTTNoVAD is not None:
-                        self._interrupt_stt = WhisperSTTNoVAD({"model": "base", "backend": "local", "device": "cpu"})
-                    else:
-                        # WhisperSTT already imported at module level
-                        self._interrupt_stt = WhisperSTT({"model": "base", "backend": "local", "device": "cpu"})
-                    # Warm up using public API (loads model + runs dummy transcription)
-                    print("[VoiceInterrupt] Warming up Whisper STT...")
-                    await self._interrupt_stt.warmup(log=lambda msg: print(f"[VoiceInterrupt] {msg}"))
-                    self._interrupt_stt_ready = True
-                    print("[VoiceInterrupt] [OK] Whisper STT warmed up and ready for interruptions")
-                except Exception as e:
-                    print(f"[VoiceInterrupt] [WARN] Could not init STT: {e}")
-                    self._interrupt_stt = None
-                    self._interrupt_stt_ready = False
+    def _set_is_speaking(self, value: bool) -> None:
+        with self._speaking_lock:
+            self._is_speaking = value
 
-            # threading already imported at module level
-            threading.Thread(target=lambda: asyncio.run(_init_interrupt_stt()), daemon=True, name="VoiceInterrupt-STT-Init").start()
-        except Exception as e:
-            print(f"[VoiceInterrupt] [WARN] Not available: {e}")
-            self._interrupt_manager = None
+    def _get_interrupted(self) -> bool:
+        with self._state_lock:
+            return self._interrupted
 
-        # Restore the saved push-to-talk preference. Doing it here rather than
-        # in __init__ means the hotkey thread only exists once there is a
-        # session to talk to.
-        if get_push_to_talk_enabled():
-            try:
-                self.set_push_to_talk(True)
-            except Exception as e:
-                print(f"[JARVIS] ⚠ Push-to-talk unavailable: {e}")
-        # UI control surface for the Wake Word settings section.
-        self.ui.wake_is_ready = wake_is_ready  # () -> bool
-        self.ui.wake_get_state = self._wake_state  # () -> dict
-        self.ui.on_wake_toggle = self._ui_wake_toggle  # (enable: bool) -> str
-        self.ui.on_wake_manual = self._ui_wake_manual  # () -> toggle awake/asleep
-        self.ui.on_wake_install = self._ui_wake_install  # () -> (ok, msg)
+    def _set_interrupted(self, value: bool) -> None:
+        with self._state_lock:
+            self._interrupted = value
+
+    def _get_state(self) -> tuple[bool, bool, bool]:
+        """Atomically get all three state flags."""
+        # Note: _is_speaking uses _speaking_lock, so we acquire both in order
+        with self._state_lock:
+            awake = self._awake
+            interrupted = self._interrupted
+        with self._speaking_lock:
+            speaking = self._is_speaking
+        return awake, speaking, interrupted
+
+    def _set_state_atomic(self, awake: Optional[bool] = None, speaking: Optional[bool] = None, interrupted: Optional[bool] = None) -> None:
+        """Atomically set multiple state flags."""
+        # Note: _is_speaking uses _speaking_lock, so we acquire both in order
+        with self._state_lock:
+            if awake is not None:
+                self._awake = awake
+            if interrupted is not None:
+                self._interrupted = interrupted
+        if speaking is not None:
+            with self._speaking_lock:
+                self._is_speaking = speaking
+
+    # ── Audio callback state accessors (for real-time audio thread) ────────────
+    def _get_audio_state(self) -> tuple[bool, bool, Any, bool, bool]:
+        """Atomically get audio callback state: (awake, wake_enabled, wake_detector, ptt_enabled, phone_active)."""
+        with self._audio_state_lock:
+            return (self._awake, self._wake_enabled, self._wake_detector,
+                    self._ptt_enabled, self._phone_active)
+
+    def _get_interrupt_state(self) -> tuple[Any, bool, Any, bool, Any]:
+        """Atomically get interrupt manager state for callback."""
+        with self._audio_state_lock:
+            if self._interrupt_manager is None:
+                return (None, False, None, False, None)
+            return (self._interrupt_manager,
+                    self._interrupt_manager._tts_playing,
+                    self._interrupt_manager._detector,
+                    self._interrupt_manager._shared_mic_mode,
+                    self._barge_in_detector)
+
+    def _get_tail_state(self) -> tuple[float, Any]:
+        """Atomically get echo/tail state."""
+        with self._audio_state_lock:
+            return (self._tail_until, self._echo)
+
+    def _set_tail_until(self, value: float) -> None:
+        with self._audio_state_lock:
+            self._tail_until = value
+
+    def _get_session(self) -> tuple[Any, Any]:
+        """Atomically get session and out_queue."""
+        with self._session_lock:
+            return self.session, self.out_queue
+
+    # ── Lazy module accessors ───────────────────────────────────────────────────
+    @property
+    def _sd(self):
+        """Lazy-load sounddevice."""
+        if not hasattr(self, '_sd_cache'):
+            self._sd_cache = _lazy_import("sounddevice")
+        return self._sd_cache
+
+    @property
+    def _genai(self):
+        """Lazy-load google.genai."""
+        if not hasattr(self, '_genai_cache'):
+            self._genai_cache = _lazy_import("google.genai")
+        return self._genai_cache
+
+    @property
+    def _gtypes(self):
+        """Lazy-load google.genai.types."""
+        if not hasattr(self, '_gtypes_cache'):
+            self._gtypes_cache = _lazy_import("google.genai", "types")
+        return self._gtypes_cache
+
+    @property
+    def _registry(self):
+        """Lazy-load providers.registry."""
+        if not hasattr(self, '_registry_cache'):
+            self._registry_cache = _lazy_import("providers.registry")
+        return self._registry_cache
 
     # ── Wake word: state machine ─────────────────────────────────────────────
 
@@ -1521,12 +1393,11 @@ class JarvisLive:
                     # Wrap pipeline STT to disable VAD for interruption detection
                     stt = self._engine._stt
                     print("[VINT] [STT] Pipeline engine STT type: {}".format(type(stt).__name__))
-                    original_transcribe = stt.transcribe
                     async def transcribe_no_vad(pcm, sample_rate=16000, language="", log=None):
                         # Temporarily disable VAD by calling _transcribe_blocking directly with vad_filter=False
                         await stt._ensure_model(log)
                         # asyncio already imported at module level
-                        from core.providers import audio
+                        from providers import audio
                         samples = audio.to_float32(audio.resample(pcm, sample_rate, 16_000))
                         # Call _transcribe_blocking with VAD disabled
                         segments, info = await asyncio.to_thread(
@@ -1561,6 +1432,14 @@ class JarvisLive:
                 # traceback already imported at module level
                 traceback.print_exc()
                 return
+
+        # Enable shared mic mode for both voice interrupt and barge-in
+        self._interrupt_manager.set_shared_mic_mode(True)
+        if self._barge_in_detector:
+            self._barge_in_detector.set_shared_mic_mode(True)
+            self._barge_in_detector.start()
+            print("[BARGE] [MAIN] Barge-in detector started (shared mic mode)")
+
         self._interrupt_manager.on_tts_start()
         print("[VINT] [STATE] on_tts_start called - now listening for interruption phrase (shared_mic_mode={})".format(
             self._interrupt_manager._shared_mic_mode))
@@ -1576,6 +1455,11 @@ class JarvisLive:
             print("[VINT] [STATE] on_tts_stop called - stopped listening")
         else:
             print("[VINT] [SKIP] Not stopping - tts_playing=False or no manager")
+
+        # Stop barge-in detector
+        if self._barge_in_detector:
+            self._barge_in_detector.stop()
+            print("[BARGE] [MAIN] Barge-in detector stopped")
 
     def _on_focus_change(self, is_active: bool):
         """Called from UI thread when window focus changes."""
@@ -2272,7 +2156,7 @@ class JarvisLive:
                         )
                         result = r or "Done."
                     # I/O-heavy plugins: use separate semaphore
-                    elif name in {"image_generation", "routine_butler", "web_reputation"}:
+                    elif name in {"image_generation", "routine_butler", "web_reputation", "local_rag", "autonomous_agent", "behavioral_engine"}:
                         async def _run_io_plugin():
                             async with self._io_tool_semaphore:
                                 return await loop.run_in_executor(
@@ -2297,6 +2181,30 @@ class JarvisLive:
                         result = r or "Done."
                 else:
                     result = f"Unknown tool: {name}"
+
+            # ── Behavioral Engine hook: registra ação do usuário ──────────────────
+            # Chama on_user_action para o behavioral_engine aprender padrões
+            try:
+                if self._plugin_registry.has("behavioral_engine"):
+                    # Pega contexto atual (apps abertos, etc)
+                    ctx = {}
+                    try:
+                        from plugins.behavioral_engine import get_behavioral_engine
+                        engine = get_behavioral_engine(self._memory)
+                        ctx = engine.context.build()
+                        ctx["last_action"] = name
+                    except Exception:
+                        pass
+                    # Registra a ação (non-blocking, fire-and-forget)
+                    def _record_behavioral():
+                        try:
+                            engine.on_user_action(name, str(args)[:200], ctx)
+                        except Exception as e:
+                            print(f"[BehavioralEngine] Hook error: {e}")
+                    # Roda no executor para não bloquear
+                    loop.run_in_executor(self._io_executor, _record_behavioral)
+            except Exception:
+                pass  # nunca falha o tool principal
 
         except Exception as e:
             result = f"Tool '{name}' failed: {e}"
@@ -2379,9 +2287,12 @@ class JarvisLive:
             # ── Barge-in / Voice Interrupt ────────────────────────────────────
             # While JARVIS talks, don't stream to Live but DO feed voice interrupt detector
             # so user can say "Ramma, para de falar" to interrupt.
+            # Also feed barge-in detector (VAD-based, interrupts on ANY speech).
             if jarvis_speaking:
                 # Feed voice interrupt detector (shared mic mode) with BOOSTED audio
-                interrupt_manager, tts_playing, detector, shared_mic_mode = self._get_interrupt_state()
+                interrupt_manager, tts_playing, detector, shared_mic_mode, barge_in_detector = self._get_interrupt_state()
+                det_running = detector._running if detector else None
+                barge_running = barge_in_detector._running if barge_in_detector else None
                 if interrupt_manager and interrupt_manager.is_active:
                     try:
                         # Reuse pre-allocated buffers to avoid GC pressure
@@ -2392,18 +2303,20 @@ class JarvisLive:
                         boosted[:] = float_buf.astype(np.int16, copy=False)
                         # [VINT] Debug: feeding interrupt detector
                         rms = float(np.sqrt(np.mean(float_buf ** 2)) / 32768.0)
-                        det_running = detector._running if detector else None
-                        print("[VINT] [MIC] feed: speaking=True, active=True, rms={:.4f}, tts_playing={}, det_running={}, shared_mic={}".format(
-                            rms, tts_playing, det_running, shared_mic_mode))
+                        print("[VINT] [MIC] feed: speaking=True, active=True, rms={:.4f}, tts_playing={}, det_running={}, shared_mic={}, barge_running={}".format(
+                            rms, tts_playing, det_running, shared_mic_mode, barge_running))
                         interrupt_manager.feed(boosted)
+                        # Also feed barge-in detector (interrupts on ANY speech, not just phrase)
+                        if barge_in_detector and barge_in_detector._running:
+                            barge_in_detector.feed(boosted)
                     except Exception as e:
                         print("[VINT] [ERR] feed exception: {}".format(e))
                 else:
                     # [VINT] Debug: why not feeding
                     active = interrupt_manager.is_active if interrupt_manager else None
-                    print("[VINT] [MIC] feed SKIPPED: speaking={}, manager={}, active={}, tts_playing={}, det_exists={}, det_running={}, shared_mic={}".format(
+                    print("[VINT] [MIC] feed SKIPPED: speaking={}, manager={}, active={}, tts_playing={}, det_exists={}, det_running={}, shared_mic={}, barge_running={}".format(
                         jarvis_speaking, interrupt_manager is not None, active,
-                        tts_playing, detector is not None, det_running, shared_mic_mode))
+                        tts_playing, detector is not None, det_running, shared_mic_mode, barge_running))
                 return
 
             # [VINT] Debug: mic active, not speaking, streaming to Live
@@ -2564,7 +2477,7 @@ class JarvisLive:
                         _recv_counter = 0
                         # Only collect gen0 if memory usage is above threshold
                         try:
-                            import psutil
+                            import psutil  # type: ignore[import-not-found]
                             process = psutil.Process()
                             mem_mb = process.memory_info().rss / 1024 / 1024
                             if mem_mb > 500:  # Only GC if using more than 500MB
@@ -3754,6 +3667,7 @@ class JarvisLive:
 
                     # Wake word: if enabled, come up ASLEEP (mic gated, silent)
                     # until the user says "Hey Jarvis" or taps wake in the UI.
+                    print(f"[Wake] Main loop: wake_enabled={self._wake_enabled}, awake={self._awake}")
                     if self._wake_enabled:
                         if not self._ensure_wake_detector():
                             # Detector failed to start — stay awake and warn
@@ -3770,6 +3684,7 @@ class JarvisLive:
                                 "SYS: JARVIS online — sleeping. Say 'Hey Jarvis' to wake me."
                             )
                     else:
+                        # FORÇA acordado se wake word desligado (proteção extra)
                         self._set_awake(True)
                         self.ui.set_state("LISTENING")
                         self.ui.write_log("SYS: JARVIS online.")

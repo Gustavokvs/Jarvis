@@ -5,10 +5,13 @@ Semantic Memory for Ramma - Embeddings-based vector search over long-term memory
 
 Uses sentence-transformers (local, CPU-friendly) for embeddings.
 Falls back to keyword search if embeddings unavailable.
+TODOS os dados (embeddings, metadados) são criptografados em repouso.
 """
+
 from __future__ import annotations
 
 import json
+import pickle
 import re
 import time
 from dataclasses import dataclass, field
@@ -26,6 +29,7 @@ numpy = LazyModule("numpy") if _NUMPY else None
 sentence_transformers = LazyModule("sentence_transformers") if _SENTENCE_TRANSFORMERS else None
 
 from memory.memory_manager import load_memory, _get_cached_memory
+from core.security import get_semantic_cache_file, EncryptedFile
 
 
 # ─── Configuration ──────────────────────────────────────────────────────────────
@@ -35,8 +39,10 @@ EMBEDDING_DIM = 384
 CACHE_DIR = Path(__file__).resolve().parent / "embeddings_cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-INDEX_FILE = CACHE_DIR / "semantic_index.pkl"
-META_FILE = CACHE_DIR / "semantic_meta.json"
+# Arquivos criptografados
+_ENC_INDEX_FILE = get_semantic_cache_file()  # usa EncryptedFile para JSON
+# Para embeddings binários (numpy), usamos arquivo separado criptografado como blob
+_ENC_EMBEDDINGS_FILE = CACHE_DIR / "semantic_embeddings.enc.bin"
 VERSION = 1
 
 
@@ -140,10 +146,25 @@ def _build_index() -> dict[str, SemanticEntry]:
 
 
 def _save_index(index: dict[str, SemanticEntry]) -> None:
-    """Persist index to disk."""
+    """Persist index to disk (criptografado)."""
     try:
-        # Save embeddings using numpy's native format (secure, efficient)
+        # Save embeddings as encrypted binary blob
         embeddings = {eid: entry.embedding for eid, entry in index.items()}
+
+        # Serializa embeddings para bytes
+        import io
+        buf = io.BytesIO()
+        numpy.savez_compressed(buf, **embeddings)
+        embeddings_bytes = buf.getvalue()
+
+        # Criptografa os embeddings
+        from core.security import encrypt_data
+        encrypted_embeddings = encrypt_data(embeddings_bytes)
+
+        # Salva embeddings criptografados
+        _ENC_EMBEDDINGS_FILE.write_text(encrypted_embeddings, encoding="utf-8")
+
+        # Meta salvo via EncryptedFile (JSON criptografado)
         meta = {
             "version": VERSION,
             "model": EMBEDDING_MODEL,
@@ -162,33 +183,37 @@ def _save_index(index: dict[str, SemanticEntry]) -> None:
             }
         }
 
-        # Use numpy.savez_compressed for secure, efficient storage
-        with open(INDEX_FILE, "wb") as f:
-            numpy.savez_compressed(f, **embeddings)
-        with open(META_FILE, "w", encoding="utf-8") as f:
-            json.dump(meta, f, ensure_ascii=False, indent=2)
+        _ENC_INDEX_FILE.save(meta)
 
-        print(f"[SemanticMemory] Saved index: {len(index)} entries")
+        print(f"[SemanticMemory] Saved encrypted index: {len(index)} entries")
     except Exception as e:
         print(f"[SemanticMemory] Save failed: {e}")
 
 
 def _load_index() -> dict[str, SemanticEntry]:
-    """Load index from disk."""
+    """Load index from disk (descriptografado)."""
     global _index
-    if not INDEX_FILE.exists() or not META_FILE.exists():
-        return {}
-
     try:
-        with open(INDEX_FILE, "rb") as f:
-            data = numpy.load(f, allow_pickle=False)
-            embeddings = {k: data[k] for k in data.files}
-        with open(META_FILE, "r", encoding="utf-8") as f:
-            meta = json.load(f)
-
-        if meta.get("version") != VERSION or meta.get("model") != EMBEDDING_MODEL:
-            print("[SemanticMemory] Version/model mismatch, rebuilding")
+        # Carrega meta via EncryptedFile
+        meta = _ENC_INDEX_FILE.load()
+        if not meta or meta.get("version") != VERSION or meta.get("model") != EMBEDDING_MODEL:
+            print("[SemanticMemory] Version/model mismatch or empty, rebuilding")
             return {}
+
+        # Carrega e descriptografa embeddings
+        if not _ENC_EMBEDDINGS_FILE.exists():
+            print("[SemanticMemory] Embeddings file missing")
+            return {}
+
+        from core.security import decrypt_data
+        encrypted_embeddings = _ENC_EMBEDDINGS_FILE.read_text(encoding="utf-8")
+        embeddings_bytes = decrypt_data(encrypted_embeddings)
+
+        # Deserializa embeddings
+        import io
+        buf = io.BytesIO(embeddings_bytes)
+        data = numpy.load(buf, allow_pickle=False)
+        embeddings = {k: data[k] for k in data.files}
 
         index = {}
         for eid, emb in embeddings.items():
@@ -205,7 +230,7 @@ def _load_index() -> dict[str, SemanticEntry]:
                 timestamp=m["timestamp"]
             )
 
-        print(f"[SemanticMemory] Loaded index: {len(index)} entries")
+        print(f"[SemanticMemory] Loaded encrypted index: {len(index)} entries")
         return index
     except Exception as e:
         print(f"[SemanticMemory] Load failed: {e}")

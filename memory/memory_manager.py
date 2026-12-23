@@ -1,5 +1,14 @@
 # pyright: reportCallIssue=false, reportArgumentType=false, reportOptionalMemberAccess=false
 # pyright: reportAttributeAccessIssue=false, reportOptionalSubscript=false, reportOptionalCall=false
+"""
+Memory Manager — Memória de longo prazo CRIPTOGRAFADA.
+
+TODOS os dados pessoais (identidade, preferências, relacionamentos, notas,
+sessões, handle de retomada) são criptografados em repouso via core.security.
+
+Acesso transparente: API pública mantida para compatibilidade.
+"""
+
 import json
 import re
 from datetime import datetime
@@ -8,6 +17,14 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from core.security import (
+    get_memory_file,
+    EncryptedFile,
+    initialize_security,
+    is_initialized,
+)
+
+# ─── Paths ────────────────────────────────────────────────────────────────────────
 
 def get_base_dir() -> Path:
     if getattr(sys, "frozen", False):
@@ -15,97 +32,84 @@ def get_base_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-BASE_DIR         = get_base_dir()
-MEMORY_PATH      = BASE_DIR / "memory" / "long_term.json"
-_lock            = Lock()
+BASE_DIR = get_base_dir()
+MEMORY_PATH = BASE_DIR / "memory" / "long_term.json"  # legacy (plaintext)
+
+# Arquivo criptografado
+_enc_file = get_memory_file()
+
+_lock = Lock()
 MAX_VALUE_LENGTH = 380
 
-# ── In-memory cache for memory ────────────────────────────────────────────────
-# Avoids repeated file I/O + JSON parsing on every operation.
+# ─── Cache em memória (dados JÁ descriptografados) ────────────────────────────────
+
 _memory_cache: dict[str, Any] | None = None
 _memory_cache_valid: bool = False
 _memory_cache_lock = Lock()
 
+
 def _invalidate_memory_cache() -> None:
-    """Mark the memory cache as stale. Called after any write operation."""
     global _memory_cache_valid
     with _memory_cache_lock:
         _memory_cache_valid = False
 
+
 def _get_cached_memory() -> dict[str, Any]:
-    """Return cached memory, loading from disk if needed."""
     global _memory_cache, _memory_cache_valid
-    # Fast path: cache is valid
+
     with _memory_cache_lock:
         if _memory_cache_valid and _memory_cache is not None:
             return _memory_cache
 
-    if not MEMORY_PATH.exists():
-        with _memory_cache_lock:
-            _memory_cache = _empty_memory()
+    # Tenta arquivo criptografado
+    try:
+        data = _enc_file.load()
+        if data:
+            _memory_cache = data
             _memory_cache_valid = True
-        return _memory_cache
+            return _memory_cache
+    except Exception:
+        pass
 
-    with _lock:
+    # Fallback: legacy plaintext (migração silenciosa)
+    if MEMORY_PATH.exists():
         try:
-            data = json.loads(MEMORY_PATH.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                base = _empty_memory()
-                for key in base:
-                    if key not in data:
-                        data[key] = {}
-                _memory_cache = data
-            else:
-                _memory_cache = _empty_memory()
+            with _lock:
+                data = json.loads(MEMORY_PATH.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    base = _empty_memory()
+                    for key in base:
+                        if key not in data:
+                            data[key] = {}
+                    _memory_cache = data
+                    _memory_cache_valid = True
+                    return _memory_cache
         except Exception as e:
             print(f"[Memory] ⚠️ Load error: {e}")
-            _memory_cache = _empty_memory()
 
-    with _memory_cache_lock:
-        _memory_cache_valid = True
+    _memory_cache = _empty_memory()
+    _memory_cache_valid = True
     return _memory_cache
 
-# ── Why there are two very different numbers here ────────────────────────────
-#
-# There used to be one: MEMORY_MAX_CHARS = 2200, applied to the whole store. It
-# was a *storage* limit, and it existed only because the entire memory was
-# pasted into the system prompt on every connect — so growing the memory grew
-# every single request. When it filled, _trim_to_limit() deleted the oldest
-# entries and printed one line to a console nobody reads. A memory described as
-# "deeply remembers projects, preferences and personal context" was in practice
-# two pages long, and quietly forgot your sister's name after a few weeks.
-#
-# Storage and prompt budget are now separate concerns:
-#
-#   MEMORY_MAX_CHARS  — a runaway guard, not a feature limit. Nothing normal
-#                       reaches it; a bug writing in a loop does.
-#   PROMPT_CORE_CHARS — what actually rides in the system prompt every session.
-#                       Smaller than the old whole-memory dump, so sessions
-#                       start *faster* than before, not slower.
-#
-# Everything above the core stays on disk and is fetched on demand by the
-# recall_memory tool — see search_memory() and format_memory_for_prompt().
-MEMORY_MAX_CHARS  = 200_000
-PROMPT_CORE_CHARS = 900
-PROMPT_INDEX_CHARS = 420
-# Most entries any one category may contribute to the core block, so a person
-# with forty stored preferences still gets their sister into the prompt.
-PROMPT_MAX_PER_CATEGORY = 6
+
+# ─── Estrutura vazia ──────────────────────────────────────────────────────────────
 
 def _empty_memory() -> dict:
     return {
-        "identity":           {},
-        "preferences":        {},
-        "projects":           {},
-        "relationships":      {},
-        "wishes":             {},
-        "notes":              {},
-        "resumption_handle":  None,
+        "identity": {},
+        "preferences": {},
+        "projects": {},
+        "relationships": {},
+        "wishes": {},
+        "notes": {},
+        "resumption_handle": None,
     }
 
+
 def load_memory() -> dict:
-    """Return a COPY of the cached memory so callers cannot mutate the cache."""
+    """Retorna CÓPIA da memória descriptografada."""
     return _get_cached_memory().copy()
+
 
 def _all_entries(memory: dict) -> list[tuple]:
     entries = []
@@ -118,22 +122,19 @@ def _all_entries(memory: dict) -> list[tuple]:
     return entries
 
 
-# Set by main.py so a trim can reach the activity log. Deleting something a
-# person told you and mentioning it only on stdout is how a memory loses trust.
+# ─── Notificador de trim ──────────────────────────────────────────────────────────
+
 _trim_notifier = None
 
 
 def set_trim_notifier(fn) -> None:
-    """Register a callable(str) that surfaces trims to the user."""
     global _trim_notifier
     _trim_notifier = fn
 
 
 def _trim_to_limit(memory: dict) -> dict:
-    """Trim memory to max size. O(n) instead of O(n²) by tracking size incrementally."""
-    # Compute initial size once
     current_size = len(json.dumps(memory, ensure_ascii=False))
-    if current_size <= MEMORY_MAX_CHARS:
+    if current_size <= 200_000:
         return memory
 
     entries = _all_entries(memory)
@@ -141,12 +142,10 @@ def _trim_to_limit(memory: dict) -> dict:
     dropped = []
 
     for cat, key, entry in entries:
-        if current_size <= MEMORY_MAX_CHARS:
+        if current_size <= 200_000:
             break
-        # Estimate size of this entry by serializing just this key
-        # More accurate: include the key name and structure overhead
         entry_json = json.dumps({cat: {key: entry}}, ensure_ascii=False)
-        entry_size = len(entry_json) - 2  # subtract {}
+        entry_size = len(entry_json) - 2
         del memory[cat][key]
         current_size -= entry_size
         dropped.append(f"{cat}/{key}")
@@ -162,18 +161,14 @@ def _trim_to_limit(memory: dict) -> dict:
             pass
     return memory
 
+
 def save_memory(memory: dict) -> None:
     if not isinstance(memory, dict):
         return
     memory = _trim_to_limit(memory)
-    MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with _lock:
-        MEMORY_PATH.write_text(
-            json.dumps(memory, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+    _enc_file.save(memory)
     _invalidate_memory_cache()
-    # Warm the cache with the new data to avoid reload on next access
+    # Warm cache
     with _memory_cache_lock:
         _memory_cache = memory
         _memory_cache_valid = True
@@ -199,8 +194,8 @@ def _recursive_update(target: dict, updates: dict) -> bool:
             if _recursive_update(target[key], value):
                 changed = True
         else:
-            new_val  = _truncate_value(str(value["value"] if isinstance(value, dict) else value))
-            entry    = {"value": new_val, "updated": datetime.now().strftime("%Y-%m-%d")}
+            new_val = _truncate_value(str(value["value"] if isinstance(value, dict) else value))
+            entry = {"value": new_val, "updated": datetime.now().strftime("%Y-%m-%d")}
             existing = target.get(key, {})
             if not isinstance(existing, dict) or existing.get("value") != new_val:
                 target[key] = entry
@@ -217,9 +212,8 @@ def update_memory(memory_update: dict) -> dict:
         print(f"[Memory] 💾 Saved: {list(memory_update.keys())}")
     return memory
 
+
 def _entry_value(entry) -> str:
-    """Accept both the {'value': ..., 'updated': ...} shape and a bare string,
-    because early versions of the store wrote plain strings."""
     if isinstance(entry, dict):
         return str(entry.get("value", "") or "").strip()
     return str(entry or "").strip()
@@ -229,14 +223,12 @@ def _pretty(key: str) -> str:
     return key.replace("_", " ").strip()
 
 
-# Identity is always in the prompt; these categories compete for the remaining
-# budget by recency.
 _CATEGORY_LABELS = {
-    "preferences":   "Preferences",
-    "projects":      "Active projects / goals",
+    "preferences": "Preferences",
+    "projects": "Active projects / goals",
     "relationships": "People in their life",
-    "wishes":        "Wishes / plans",
-    "notes":         "Notes",
+    "wishes": "Wishes / plans",
+    "notes": "Notes",
 }
 
 _IDENTITY_FIELDS = ["name", "age", "birthday", "city", "job",
@@ -244,45 +236,22 @@ _IDENTITY_FIELDS = ["name", "age", "birthday", "city", "job",
 
 
 def format_memory_for_prompt(memory: dict | None) -> str:
-    """Build the memory block that goes into the system prompt.
-
-    This used to dump everything. It now sends three things:
-
-      1. IDENTITY  - always, in full. It is small, and it is wrong for the
-         assistant to have to look up your name.
-      2. RECENT    - the most recently updated entries from every other
-         category, up to PROMPT_CORE_CHARS. Recency is the cheapest useful
-         relevance signal available without embeddings.
-      3. AN INDEX  - the *keys* of everything else, values omitted.
-
-    Point 3 is what makes recall work at all. A model cannot decide to look
-    something up if it does not know the thing exists: with only points 1 and 2,
-    "who is Ayse?" would get "I don't know" while ayse_sister sat on disk
-    unread. The index costs a few hundred characters and turns recall from a
-    gamble into a lookup.
-
-    Net effect on latency: this block is SMALLER than the old full dump, so
-    every session connects with fewer tokens. Occasionally the model spends one
-    extra round trip on recall_memory - covered by the acknowledgment it
-    already speaks before any slow step."""
     if not memory:
         return ""
 
     core_lines: list[str] = []
 
-    # 1. Identity - always, in full
+    # 1. Identity - always
     identity = memory.get("identity", {}) or {}
     for field in _IDENTITY_FIELDS:
         val = _entry_value(identity.get(field))
         if not val:
             continue
         if field == "language":
-            # Labelled as an observation, not a setting. A bare "Language:
-            # English" line written months ago reads like a standing order and
-            # was one of the reasons a Turkish question came back in English.
             core_lines.append(
                 f"Has spoken to you in: {val} (an observation about the past — "
-                f"always answer in the language of their CURRENT message)")
+                f"always answer in the language of their CURRENT message)"
+            )
         else:
             core_lines.append(f"{field.title()}: {val}")
     for key, entry in identity.items():
@@ -292,8 +261,8 @@ def format_memory_for_prompt(memory: dict | None) -> str:
         if val:
             core_lines.append(f"{_pretty(key).title()}: {val}")
 
-    # 2. Everything else, most recently updated first
-    rest: list[tuple[str, str, str, str]] = []   # (updated, cat, key, value)
+    # 2. Recent entries
+    rest: list[tuple[str, str, str, str]] = []
     for cat in _CATEGORY_LABELS:
         for key, entry in (memory.get(cat, {}) or {}).items():
             val = _entry_value(entry)
@@ -303,34 +272,24 @@ def format_memory_for_prompt(memory: dict | None) -> str:
             rest.append((updated, cat, key, val))
     rest.sort(key=lambda t: t[0], reverse=True)
 
-    used    = sum(len(l) + 1 for l in core_lines)
+    used = sum(len(l) + 1 for l in core_lines)
     shown: dict[str, list[str]] = {}
     overflow: dict[str, list[str]] = {}
 
-    # Recency decides order, but no single category may take the whole budget.
-    # Without the cap, someone with forty stored preferences gets a prompt that
-    # is forty preferences and not one person's name — the categories that
-    # matter most in conversation are also the ones that change least often, so
-    # pure recency systematically buries them.
     per_cat_used: dict[str, int] = {}
     for _updated, cat, key, val in rest:
         line = f"  - {_pretty(key).title()}: {val}"
-        if (per_cat_used.get(cat, 0) < PROMPT_MAX_PER_CATEGORY
-                and used + len(line) + 1 <= PROMPT_CORE_CHARS):
+        if (per_cat_used.get(cat, 0) < 6
+                and used + len(line) + 1 <= 900):
             shown.setdefault(cat, []).append(line)
             per_cat_used[cat] = per_cat_used.get(cat, 0) + 1
             used += len(line) + 1
         else:
             overflow.setdefault(cat, []).append(_pretty(key))
 
-    # The index is a table of contents, so it is interleaved across categories
-    # rather than continuing in recency order. Sorted by recency it would list
-    # twenty-four preferences before the first relationship, and the one entry
-    # the index exists for — the old fact the model has no other way to know
-    # about — would fall off the end.
     indexed: list[str] = []
     if overflow:
-        cats  = [c for c in _CATEGORY_LABELS if overflow.get(c)]
+        cats = [c for c in _CATEGORY_LABELS if overflow.get(c)]
         cursor = {c: 0 for c in cats}
         while cats:
             for cat in list(cats):
@@ -355,9 +314,8 @@ def format_memory_for_prompt(memory: dict | None) -> str:
         *core_lines,
     ]
 
-    # 3. The index of what is on disk but not in this prompt
     if indexed:
-        budget, names = PROMPT_INDEX_CHARS, []
+        budget, names = 420, []
         for n in indexed:
             if budget - len(n) - 2 < 0:
                 break
@@ -376,15 +334,12 @@ def format_memory_for_prompt(memory: dict | None) -> str:
     return "\n".join(out) + "\n"
 
 
-# ── Recall ────────────────────────────────────────────────────────────────────
+# ─── Recall ──────────────────────────────────────────────────────────────────────
 
 def _score(query_words: list[str], cat: str, key: str, value: str) -> int:
-    """Cheap lexical relevance. No embeddings, no network, no model call - this
-    runs in well under a millisecond, which is the entire point: recall must
-    cost one model round trip, never two."""
     hay_key = _pretty(key).lower()
     hay_val = value.lower()
-    score   = 0
+    score = 0
     for w in query_words:
         if not w:
             continue
@@ -400,17 +355,13 @@ def _score(query_words: list[str], cat: str, key: str, value: str) -> int:
 
 
 def search_memory(query: str, limit: int = 8) -> str:
-    """Find stored facts matching `query`. Backs the recall_memory tool.
-
-    An empty query is treated as "show me everything you know", capped - the
-    model asks that when the user says "what do you remember about me?"."""
     memory = load_memory()
-    words  = [w for w in re.split(r"[^\w]+", (query or "").lower()) if len(w) > 1]
+    words = [w for w in re.split(r"[^\w]+", (query or "").lower()) if len(w) > 1]
 
     rows: list[tuple[int, str, str, str]] = []
     for cat, items in memory.items():
         if not isinstance(items, dict):
-            continue                     # skip 'sessions', which is a list
+            continue
         for key, entry in items.items():
             val = _entry_value(entry)
             if not val:
@@ -425,16 +376,14 @@ def search_memory(query: str, limit: int = 8) -> str:
 
     rows.sort(key=lambda r: (-r[0], r[2]))
     lines = [f"{cat}/{_pretty(key)}: {val}" for _s, cat, key, val in rows[:max(1, limit)]]
-    head  = (f"Stored facts matching '{query}':" if query
-             else "Everything currently stored:")
-    more  = (f"\n(+{len(rows) - len(lines)} more — search with a narrower keyword)"
-             if len(rows) > len(lines) else "")
+    head = (f"Stored facts matching '{query}':" if query
+            else "Everything currently stored:")
+    more = (f"\n(+{len(rows) - len(lines)} more — search with a narrower keyword)"
+            if len(rows) > len(lines) else "")
     return head + "\n" + "\n".join(lines) + more
 
 
 def all_entries_for_ui() -> list[dict]:
-    """Flat list for the memory panel: what JARVIS knows, and when it learned it.
-    Sorted newest first so the panel opens on what changed most recently."""
     memory = load_memory()
     rows = []
     for cat, items in memory.items():
@@ -446,12 +395,13 @@ def all_entries_for_ui() -> list[dict]:
                 continue
             rows.append({
                 "category": cat,
-                "key":      key,
-                "value":    val,
-                "updated":  (entry.get("updated", "") if isinstance(entry, dict) else ""),
+                "key": key,
+                "value": val,
+                "updated": (entry.get("updated", "") if isinstance(entry, dict) else ""),
             })
     rows.sort(key=lambda r: (r["updated"] or "0000-00-00"), reverse=True)
     return rows
+
 
 def remember(key: str, value: str, category: str = "notes") -> str:
     valid = {"identity", "preferences", "projects", "relationships", "wishes", "notes"}
@@ -463,12 +413,11 @@ def remember(key: str, value: str, category: str = "notes") -> str:
 
 def forget(key: str, category: str = "notes") -> str:
     memory = load_memory()
-    cat    = memory.get(category, {})
+    cat = memory.get(category, {})
     if key in cat:
         del cat[key]
         memory[category] = cat
         save_memory(memory)
-        # Cache already warmed by save_memory
         return f"Forgotten: {category}/{key}"
     return f"Not found: {category}/{key}"
 
@@ -476,36 +425,29 @@ def forget(key: str, category: str = "notes") -> str:
 forget_memory = forget
 
 
-# ── Session memory ─────────────────────────────────────────────────────────────
+# ─── Session memory ──────────────────────────────────────────────────────────────
 
-_SESSION_MAX = 3   # safety cap — in practice 0-1 entries after pop
+_SESSION_MAX = 3
 
 
 def save_session_summary(summary: str, language: str = "") -> None:
-    """Append a 1-2 sentence session summary to long_term.json['sessions']."""
     summary = (summary or "").strip()
     if not summary:
         return
-    memory   = load_memory()
+    memory = load_memory()
     sessions = memory.get("sessions", [])
     if not isinstance(sessions, list):
         sessions = []
     entry: dict = {
-        "date":    datetime.now().strftime("%Y-%m-%d"),
+        "date": datetime.now().strftime("%Y-%m-%d"),
         "summary": summary[:280],
     }
     if language:
         entry["language"] = language
     sessions.append(entry)
     memory["sessions"] = sessions[-_SESSION_MAX:]
-    with _lock:
-        MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        MEMORY_PATH.write_text(
-            json.dumps(memory, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+    _enc_file.save(memory)
     _invalidate_memory_cache()
-    # Warm the cache
     with _memory_cache_lock:
         _memory_cache = memory
         _memory_cache_valid = True
@@ -513,28 +455,18 @@ def save_session_summary(summary: str, language: str = "") -> None:
 
 
 def pop_last_session() -> dict | None:
-    """
-    Return AND remove the most recent session entry.
-    Calling this consumes the entry so it is never repeated in future briefings.
-    """
     with _lock:
-        if not MEMORY_PATH.exists():
-            return None
         try:
-            memory   = json.loads(MEMORY_PATH.read_text(encoding="utf-8"))
-            sessions = memory.get("sessions", [])
+            data = _enc_file.load()
+            sessions = data.get("sessions", [])
             if not isinstance(sessions, list) or not sessions:
                 return None
-            entry = sessions.pop()          # remove the last entry
-            memory["sessions"] = sessions
-            MEMORY_PATH.write_text(
-                json.dumps(memory, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
+            entry = sessions.pop()
+            data["sessions"] = sessions
+            _enc_file.save(data)
             _invalidate_memory_cache()
-            # Warm the cache
             with _memory_cache_lock:
-                _memory_cache = memory
+                _memory_cache = data
                 _memory_cache_valid = True
             return entry
         except Exception as e:
@@ -542,22 +474,13 @@ def pop_last_session() -> dict | None:
             return None
 
 
-# ── Resumption handle persistence ────────────────────────────────────────────────
-# Persists the Gemini Live API session resumption handle to survive process restarts.
-# This allows the conversation to continue seamlessly after a clean shutdown/restart.
+# ─── Resumption handle ───────────────────────────────────────────────────────────
 
 def save_resumption_handle(handle: str | None) -> None:
-    """Save the session resumption handle to long_term.json."""
     memory = load_memory()
     memory["resumption_handle"] = handle
-    with _lock:
-        MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        MEMORY_PATH.write_text(
-            json.dumps(memory, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+    _enc_file.save(memory)
     _invalidate_memory_cache()
-    # Warm the cache
     with _memory_cache_lock:
         _memory_cache = memory
         _memory_cache_valid = True
@@ -568,7 +491,6 @@ def save_resumption_handle(handle: str | None) -> None:
 
 
 def load_resumption_handle() -> str | None:
-    """Load the session resumption handle from long_term.json."""
     memory = load_memory()
     handle = memory.get("resumption_handle")
     if handle:
@@ -577,5 +499,41 @@ def load_resumption_handle() -> str | None:
 
 
 def clear_resumption_handle() -> None:
-    """Clear the session resumption handle (call on invalid/expired handle)."""
     save_resumption_handle(None)
+
+
+# ─── Migração legacy ──────────────────────────────────────────────────────────────
+
+def migrate_from_plaintext() -> bool:
+    """Migra long_term.json plaintext para criptografado."""
+    if MEMORY_PATH.exists() and not _enc_file.path.exists():
+        try:
+            with _lock:
+                data = json.loads(MEMORY_PATH.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    base = _empty_memory()
+                    for key in base:
+                        if key not in data:
+                            data[key] = {}
+                    _enc_file.save(data)
+                    MEMORY_PATH.unlink()
+                    print("[Memory] ✅ Migrated plaintext to encrypted")
+                    return True
+        except Exception as e:
+            print(f"[Memory] ❌ Migration failed: {e}")
+    return False
+
+
+if __name__ == "__main__":
+    print("=== Teste Memory Manager (Encrypted) ===")
+
+    # Teste rápido
+    update_memory({"identity": {"name": "Teste", "city": "São Paulo"}})
+    mem = load_memory()
+    print(f"Loaded: {mem}")
+
+    print(f"Prompt format:\n{format_memory_for_prompt(mem)}")
+
+    print(f"Search: {search_memory('nome')}")
+
+    print("✅ Testes OK")

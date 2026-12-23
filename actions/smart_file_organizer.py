@@ -17,16 +17,13 @@ from pathlib import Path
 from core import outcome
 
 try:
-    import magic
-    _MAGIC = True
-except ImportError:
-    _MAGIC = False
-
-try:
     from PIL import Image
     _PIL = True
 except ImportError:
     _PIL = False
+
+# magic import is deferred to _get_mime_type() to avoid Windows DLL load hang on module import
+_MAGIC_AVAILABLE = None
 
 
 def _get_config_path():
@@ -96,9 +93,16 @@ def _expand_path(path_str: str) -> Path:
 
 def _get_mime_type(filepath: Path) -> str:
     """Detecta MIME type real do arquivo."""
-    if _MAGIC:
+    global _MAGIC_AVAILABLE
+    if _MAGIC_AVAILABLE is None:
         try:
-            return magic.from_file(str(filepath), mime=True)
+            import magic
+            _MAGIC_AVAILABLE = magic
+        except ImportError:
+            _MAGIC_AVAILABLE = False
+    if _MAGIC_AVAILABLE:
+        try:
+            return _MAGIC_AVAILABLE.from_file(str(filepath), mime=True)
         except Exception:
             pass
     # Fallback: extensão
